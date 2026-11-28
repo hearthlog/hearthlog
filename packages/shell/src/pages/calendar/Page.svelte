@@ -46,7 +46,7 @@
     } from "@hearthlog/contracts/calendar/types";
     import { dayColumn, monthInView, WEEK_SPAN } from "@hearthlog/runtime/calendar/weeks.js";
     import { monthKeyOf, shiftDay, shiftMonthKey, shiftWeek, weekAxis, weekStartOf } from "@hearthlog/ui/utils/endless-axis.js";
-    import EndlessList, { type EndlessBlock, type EndlessPosition, type EndlessTarget, type EndlessView } from "@hearthlog/ui/components/endless/EndlessList.svelte";
+    import EndlessList, { type EndlessBehavior, type EndlessBlock, type EndlessPosition, type EndlessTarget, type EndlessView } from "@hearthlog/ui/components/endless/EndlessList.svelte";
     import { CalendarWeeks } from "@hearthlog/shell/components/calendar/calendar-weeks.svelte.js";
     import { calendarSourceIcon } from "@hearthlog/shell/components/calendar/source-icons.js";
     import CalendarFeedsDrawer from "@hearthlog/shell/components/calendar/CalendarFeedsDrawer.svelte";
@@ -241,7 +241,7 @@
             if (!selectedDate) selectedDate = visibleMonth === monthKeyOf(next.today) ? next.today : `${visibleMonth}-01`;
         } else if (previous.month.key !== next.month.key && next.month.key !== visibleMonth) {
             // A real navigation to another month while the grid is open.
-            void tick().then(() => goToMonth(next.month.key));
+            void tick().then(() => goToMonth(next.month.key, "auto"));
         }
     }
 
@@ -316,17 +316,18 @@
     $effect(() => () => clearTimeout(addressTimer));
 
     /** Scrolls to a month and selects today there, or its first day. */
-    function goToMonth(month: string): void {
+    /** The month buttons, keys and picker race the grid there; an address change just opens there. */
+    function goToMonth(month: string, behavior: EndlessBehavior = "fast-forward"): void {
         followVisible(month);
         selectedDate = month === todayMonth ? data.today : `${month}-01`;
-        list?.scrollTo(monthTarget(month));
+        list?.scrollTo(monthTarget(month), behavior);
         void focusCalendar();
     }
 
     function goToToday(): void {
         followVisible(todayMonth);
         selectedDate = data.today;
-        list?.scrollTo(todayTarget);
+        list?.scrollTo(todayTarget, "fast-forward");
         void focusCalendar();
     }
 
