@@ -22,6 +22,12 @@
         element: HTMLElement | null;
     }
 
+    /**
+     * How a scroll to a place moves: the browser's behaviours, or "fast-forward", where the list visibly races
+     * there (at most a screen or two of it, with a vertical motion blur) and eases onto the place.
+     */
+    export type EndlessBehavior = ScrollBehavior | "fast-forward";
+
     /** The visible part of the list in viewport pixels; `edge` sits just below its top. */
     export interface EndlessView {
         edge: number;
@@ -40,6 +46,12 @@
 
     /** The block under this many pixels below the top edge is the one in view. */
     const EDGE = 12;
+    /** A fast-forward lasts this long, however far it goes. */
+    const FAST_FORWARD_MS = 480;
+    /** A fast-forward races through at most this many screens; a longer way first jumps to that distance. */
+    const FAST_FORWARD_SCREENS = 1.6;
+    /** The motion blur's strongest standard deviation, in pixels. */
+    const FAST_FORWARD_BLUR = 6;
 
     type Aim = { key: string; find?: (block: HTMLElement) => HTMLElement | null; ratio: number; behavior: ScrollBehavior; measured: boolean; tries: number };
 
@@ -332,11 +344,16 @@
     }
 
     /** Scrolls to a place; a block that has not loaded yet is jumped to, loaded, then settled on. */
-    export function scrollTo(target: EndlessTarget, behavior: ScrollBehavior = "auto"): void {
+    export function scrollTo(target: EndlessTarget, behavior: EndlessBehavior = "auto"): void {
         if (!scroller) return;
         scrollIntent += 1;
+        stopFastForward();
         const key = nearestKey(axis, target.key);
         held = { key, at: target.at ?? key };
+        if (behavior === "fast-forward") {
+            if (openingReady && !reducedMotion() && fastForward(key, target)) return;
+            behavior = "auto";
+        }
         const rendered = loaded(key);
         aiming = { key, find: target.find, ratio: target.ratio ?? 0, behavior: rendered ? behavior : "auto", measured: rendered, tries: 300 };
         if (!rendered) {
@@ -345,6 +362,80 @@
             if (offset) $virtualizer.scrollToOffset(offset[0]);
         }
         settle();
+    }
+
+    // ---------------------------------------------------------------- fast-forward
+
+    const blurId = $props.id();
+    let blurNode = $state<SVGFEGaussianBlurElement>();
+    let fastForwarding = $state(false);
+    let fastForwardFrame = 0;
+
+    function reducedMotion(): boolean {
+        return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    }
+
+    function stopFastForward(): void {
+        cancelAnimationFrame(fastForwardFrame);
+        fastForwarding = false;
+    }
+
+    /** The scroll offset that brings a loaded target to its line, as settle() places it. */
+    function exactOffset(key: string, target: EndlessTarget): number | null {
+        const view = viewport();
+        const element = block(key);
+        if (!view || !scroller || !element || store.get(key) === undefined) return null;
+        const top = element.getBoundingClientRect().top - view.top;
+        const found = target.find?.(element) ?? null;
+        const line = found ? found.getBoundingClientRect().top - view.top : top;
+        return scroller.scrollTop + line - Math.min(view.height * (target.ratio ?? 0), line - top);
+    }
+
+    /**
+     * Races the list to a place: the content streams past, fast in the middle and blurred by its speed, and lands
+     * on the place, which settle() then corrects to the pixel once its block has loaded. The aim follows the
+     * target's real position as blocks render on the way. False when there is nowhere to aim.
+     */
+    function fastForward(key: string, target: EndlessTarget): boolean {
+        const view = viewport();
+        if (!view || !scroller) return false;
+        const index = axis.indexOf(key);
+        const estimate = () => $virtualizer.getOffsetForIndex(index, "start")?.[0] ?? null;
+        let to = exactOffset(key, target) ?? estimate();
+        if (to === null) return false;
+        let from = scroller.scrollTop;
+        if (Math.abs(to - from) < 2) return false;
+        const runway = view.height * FAST_FORWARD_SCREENS;
+        if (Math.abs(to - from) > runway) {
+            from = to - Math.sign(to - from) * runway;
+            $virtualizer.scrollToOffset(from);
+        }
+        // Held off by the anchors while it runs; settle() takes over at the end.
+        aiming = { key, find: target.find, ratio: target.ratio ?? 0, behavior: "auto", measured: false, tries: 300 };
+        const intent = scrollIntent;
+        const started = performance.now();
+        let previous = { y: from, time: started };
+        fastForwarding = true;
+        const step = (now: number) => {
+            if (disposed || intent !== scrollIntent || !scroller) return stopFastForward();
+            const progress = Math.min(1, (now - started) / FAST_FORWARD_MS);
+            to = exactOffset(key, target) ?? estimate() ?? to;
+            const eased = progress < 0.5 ? 4 * progress ** 3 : 1 - (-2 * progress + 2) ** 3 / 2;
+            const y = from + (to - from) * eased;
+            scroller.scrollTop = y;
+            const speed = Math.abs(y - previous.y) / Math.max(1, now - previous.time);
+            previous = { y, time: now };
+            blurNode?.setAttribute("stdDeviation", `0 ${Math.min(FAST_FORWARD_BLUR, speed * 1.4).toFixed(2)}`);
+            if (progress < 1) {
+                fastForwardFrame = requestAnimationFrame(step);
+                return;
+            }
+            stopFastForward();
+            if (aiming) aiming.measured = loaded(key);
+            settle();
+        };
+        fastForwardFrame = requestAnimationFrame(step);
+        return true;
     }
 
     // The list opens at the opening block's estimated start (initialOffset),
@@ -442,10 +533,17 @@
         cancelAnimationFrame(settleFrame);
         cancelAnimationFrame(visibleFrame);
         cancelAnimationFrame(anchorFrame);
+        cancelAnimationFrame(fastForwardFrame);
     });
 </script>
 
 <div class="endless">
+    <!-- The fast-forward's motion blur: vertical only, its strength set each frame from the speed. -->
+    <svg class="blur-defs" aria-hidden="true" focusable="false">
+        <filter id={blurId} x="0" y="-5%" width="100%" height="110%" color-interpolation-filters="sRGB">
+            <feGaussianBlur bind:this={blurNode} stdDeviation="0 0" edgeMode="duplicate" />
+        </filter>
+    </svg>
     <div
         {...attributes}
         aria-busy={openingPlaceholder && !openingReady ? true : undefined}
@@ -459,7 +557,7 @@
     >
         <div class="track" style:height={`${$virtualizer.getTotalSize()}px`}>
             <!-- Positioned with top, not a transform: sticky headers inside blocks break under a transform. -->
-            <div class="window" style:top={`${items[0]?.start ?? 0}px`} style:visibility={openingPlaceholder && !openingReady ? "hidden" : undefined}>
+            <div class="window" style:top={`${items[0]?.start ?? 0}px`} style:visibility={openingPlaceholder && !openingReady ? "hidden" : undefined} style:filter={fastForwarding ? `url(#${blurId})` : undefined}>
                 {#each items as entry (entry.key)}
                     {@const key = axis.keyAt(entry.index)}
                     <div data-index={entry.index} data-endless-key={key} {@attach measure}>
@@ -483,6 +581,7 @@
     .endless { position: relative; height: 100%; }
     .scroller { position: relative; height: 100%; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; }
     .track { position: relative; width: 100%; }
+    .blur-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
     .window { position: absolute; left: 0; width: 100%; }
     .opening-placeholder { position: absolute; top: 0; left: 0; width: 100%; padding: 1rem; pointer-events: none; }
     .home-jump {
