@@ -66,6 +66,7 @@
     "@hearthlog/czech": "workspace:*",
     "@hearthlog/generated": "workspace:*",
     "@hearthlog/ledger": "workspace:*",
+    "@hearthlog/mcp": "workspace:*",
     "@hearthlog/native": "workspace:*",
     "@hearthlog/runtime": "workspace:*",
     "@hearthlog/sdk": "workspace:*",
@@ -121,6 +122,7 @@
     "#generated/standard-commands": "./.generated/src/standard-commands.generated.ts",
     "#generated/standard-db": "./.generated/src/standard-db.generated.ts",
     "#generated/module-repositories": "./.generated/src/module-repositories.generated.ts",
+    "#generated/module-mcp": "./.generated/src/module-mcp.generated.ts",
     "#generated/modules": "./.generated/src/modules.generated.ts",
     "#generated/module-icons": "./.generated/src/module-icons.generated.ts",
     "#generated/event-schemas": "./.generated/src/event-schemas.generated.ts"

@@ -1,0 +1,49 @@
+{
+  "name": "@hearthlog/mcp",
+  "version": "0.13.18",
+  "description": "Local Hearthlog MCP server: shares the SQLite materialization engine with the browser, syncs through Cloudflare Access (`cloudflared`), and exposes scoped read-only SQL, history, and module MCP tools over stdio.",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hearthlog/hearthlog.git",
+    "directory": "packages/mcp"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "files": [
+    "src",
+    "!**/*.test.ts"
+  ],
+  "type": "module",
+  "exports": {
+    "./*.js": "./src/*.ts",
+    "./package.json": "./package.json"
+  },
+  "imports": {
+    "#generated/schema": "@hearthlog/generated/schema",
+    "#generated/modules": "@hearthlog/generated/modules",
+    "#generated/module-mcp": "@hearthlog/generated/module-mcp",
+    "#generated/event-schemas": "@hearthlog/generated/event-schemas"
+  },
+  "dependencies": {
+    "@hearthlog/contracts": "workspace:*",
+    "@hearthlog/runtime": "workspace:*",
+    "@hearthlog/sdk": "workspace:*",
+    "@hearthlog/tooling": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@sinclair/typebox": "0.34.52"
+  },
+  "peerDependencies": {
+    "@hearthlog/generated": "*"
+  },
+  "peerDependenciesMeta": {
+    "@hearthlog/generated": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@hearthlog/generated": "workspace:*"
+  }
+}

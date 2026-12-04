@@ -15,10 +15,8 @@ import {
     isStaticEntity,
     type EntityRegistryEntry
 } from './registry.js';
-import {
-    type EntityProjectionConfig,
-    type FieldConfig,
-} from './projection-builder.js';
+import { createProjectionConfigFromDynamic } from './dynamic-materializer.js';
+export { createProjectionConfigFromDynamic };
 import { generateDynamicTableDDL, generateAddColumnDDL, type EntityTypeRecord } from '../db/dynamic-ddl.js';
 import type { DynamicFieldDefinition } from './meta-entity-types.js';
 import {
@@ -116,37 +114,6 @@ async function registerDynamicEntityFromRecord(record: EntityTypeRecord): Promis
     registerDynamicEntity(record.name, entry);
 }
 
-/**
- * Create a projection config from dynamic field definitions
- */
-export function createProjectionConfigFromDynamic(
-    entityName: string,
-    tableName: string,
-    fields: DynamicFieldDefinition[]
-): EntityProjectionConfig {
-    const eventPrefix = entityName.toUpperCase() + '_';
-
-    return {
-        entityName,
-        tableName,
-        entityIdAlias: `${entityName}_id`,
-        eventTypes: [
-            `${eventPrefix}ADDED`,
-            `${eventPrefix}UPDATED`,
-            `${eventPrefix}REMOVED`,
-        ],
-        removedEventType: `${eventPrefix}REMOVED`,
-        fields: fields.map((f): FieldConfig => ({
-            name: f.name,
-            payloadKey: f.payloadKey,
-            cast: f.type === 'number' ? 'REAL' :
-                f.type === 'boolean' ? 'INTEGER' :
-                    undefined,
-            default: f.default as string | number | null | undefined,
-            required: f.required,
-        })),
-    };
-}
 
 // ============================================================================
 // Table Management

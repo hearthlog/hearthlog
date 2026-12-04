@@ -58,6 +58,7 @@ export const MODULE_SOURCES_PATH = join(REPOSITORY_ROOT, ".generated", "module-s
 export const CATALOG_PATH = join(GENERATED_DIRECTORY, "src", "modules.generated.ts");
 export const ICONS_PATH = join(GENERATED_DIRECTORY, "src", "module-icons.generated.ts");
 export const REPOSITORIES_PATH = join(GENERATED_DIRECTORY, "src", "module-repositories.generated.ts");
+export const MCP_PATH = join(GENERATED_DIRECTORY, "src", "module-mcp.generated.ts");
 
 export interface LoadedModule {
     directory: string;
@@ -72,7 +73,7 @@ export function loadModuleAt(moduleDirectory: string): LoadedModule {
         throw new Error(`${manifest.id}: package.json name ${String(packageJson.name)} does not match ${manifest.package}`);
     }
     for (const route of manifest.routes) {
-        for (const file of [route.page, route.load, ...(manifest.layouts ?? []).flatMap((layout) => [layout.page, layout.load]), manifest.data?.definitions, manifest.data?.repositories, manifest.server?.entry, manifest.startup, manifest.native?.contract, manifest.native?.api].filter((value): value is string => Boolean(value))) {
+        for (const file of [route.page, route.load, ...(manifest.layouts ?? []).flatMap((layout) => [layout.page, layout.load]), manifest.data?.definitions, manifest.data?.repositories, manifest.server?.entry, manifest.startup, manifest.native?.contract, manifest.native?.api, manifest.mcp].filter((value): value is string => Boolean(value))) {
             if (!existsSync(join(moduleDirectory, file))) throw new Error(`${manifest.id}: ${file} does not exist`);
         }
     }
@@ -155,6 +156,12 @@ function exportedNative(manifest: ModuleManifest): string {
     const match = /^\.\/src\/native\/(.+)\.ts$/.exec(manifest.native!.api);
     if (!match) throw new Error(`${manifest.id}: native.api must live in src/native/`);
     return `${manifest.package}/native/${match[1]}.js`;
+}
+
+function exportedMcp(manifest: ModuleManifest): string {
+    const match = /^\.\/src\/mcp\/(.+)\.ts$/.exec(manifest.mcp!);
+    if (!match) throw new Error(`${manifest.id}: mcp must live in src/mcp/`);
+    return `${manifest.package}/mcp/${match[1]}.js`;
 }
 
 function exportedStyles(manifest: ModuleManifest): string {
@@ -326,6 +333,27 @@ export function renderModuleSources(modules: readonly LoadedModule[]): string {
 }
 
 /**
+ * The MCP tool modules of a tenant's enabled modules, loaded on demand by
+ * `@hearthlog/mcp` in Node (never imported into browser bundles).
+ */
+export function renderMcp(modules: readonly LoadedModule[]): string {
+    const providers = modules.filter(({ manifest }) => manifest.mcp);
+    return [
+        HEADER,
+        "",
+        "import type { McpModuleDefinition } from '@hearthlog/sdk/mcp';",
+        "",
+        "/** Loads every composed module's MCP tool definition (`manifest.mcp`). */",
+        "export async function loadModuleMcpModules(): Promise<readonly McpModuleDefinition[]> {",
+        providers.length === 0
+            ? "    return [];"
+            : `    return Promise.all([${providers.map(({ manifest }) => `import('${exportedMcp(manifest)}')`).join(", ")}]).then((loaded) => loaded.map((module) => module.default as McpModuleDefinition));`,
+        "}",
+        "",
+    ].join("\n");
+}
+
+/**
  * The native APIs of a tenant's modules, for the engine page a native app runs. They load on demand, so only the
  * engine page pays for them.
  */
@@ -461,6 +489,7 @@ export async function generateCatalog({ siteId, all = false, check = false }: Ca
         [CATALOG_PATH, renderCatalog(modules, await loadEntityDefinitions(modules))],
         [ICONS_PATH, renderIcons(modules)],
         [REPOSITORIES_PATH, renderRepositories(modules)],
+        [MCP_PATH, renderMcp(modules)],
     ]);
     if (!all) {
         outputs.set(gatewayModulesPath(siteId), renderGatewayModules(siteId, modules));

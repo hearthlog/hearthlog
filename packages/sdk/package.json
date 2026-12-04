@@ -29,7 +29,8 @@
     "./server": "./src/server.ts",
     "./ai": "./src/ai.ts",
     "./server-testing": "./src/server-testing.ts",
-    "./native": "./src/native.ts"
+    "./native": "./src/native.ts",
+    "./mcp": "./src/mcp.ts"
   },
   "dependencies": {
     "@sinclair/typebox": "0.34.52",

@@ -192,9 +192,12 @@ export class LedgerClient {
             );
 
             try {
-                const response = await fetchAccessProtected(url, {
+                const extraHeaders = this.config.getHeaders ? await this.config.getHeaders() : undefined;
+                const requestHeaders = extraHeaders ? { ...headers, ...extraHeaders } : headers;
+                const transport = this.config.fetcher ?? fetchAccessProtected;
+                const response = await transport(url, {
                     method,
-                    headers,
+                    headers: requestHeaders,
                     body: body ? JSON.stringify(body) : undefined,
                     signal: controller.signal,
                 });

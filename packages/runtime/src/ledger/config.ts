@@ -15,6 +15,10 @@ export interface LedgerConfig {
   timeout: number;
   retryPolicy: RetryPolicy;
   enableRealtime: boolean;
+  /** Optional custom fetch implementation (Node/CLI clients override browser `fetchAccessProtected`). */
+  fetcher?: typeof fetch;
+  /** Optional async per-request auth headers (e.g. `cf-access-token` from `cloudflared`). */
+  getHeaders?: () => Promise<Record<string, string>>;
 }
 
 /**
