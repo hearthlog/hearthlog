@@ -3,7 +3,7 @@
  * `hearthlog mcp` CLI entrypoint (dispatched by `@hearthlog/tooling`'s bin).
  *
  * Subcommands:
- *   hearthlog mcp [serve] [--site <id>] [--log <id>] [--db <path>] [--ttl <sec>] [--origin <url>] [--dev]
+ *   hearthlog mcp [serve] [--site <id>] [--log <id>] [--db <path>] [--ttl <sec>] [--origin <url>] [--dev] [--write]
  *   hearthlog mcp login   [--site <id>] [--origin <url>]
  *   hearthlog mcp sync    [--site <id>] [--log <id>] [--db <path>] [--origin <url>] [--dev]
  *   hearthlog mcp status  [--site <id>] [--log <id>] [--db <path>] [--origin <url>] [--dev]
@@ -28,6 +28,7 @@ interface ParsedCliArgs {
     origin?: string;
     ttlSeconds?: number;
     dev: boolean;
+    write: boolean;
 }
 
 function parseArgs(argv: readonly string[]): ParsedCliArgs {
@@ -38,12 +39,17 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
     let origin: string | undefined;
     let ttlSeconds: number | undefined;
     let dev = false;
+    let write = false;
 
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i]!;
-        if (arg === '--help' || arg === '-h') return { command: 'help', dev: false };
+        if (arg === '--help' || arg === '-h') return { command: 'help', dev: false, write: false };
         if (arg === '--dev') {
             dev = true;
+            continue;
+        }
+        if (arg === '--write') {
+            write = true;
             continue;
         }
         if (arg === '--site' && argv[i + 1]) {
@@ -81,7 +87,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
         throw new Error(`Unknown mcp subcommand "${sub}". Expected serve, login, sync, or status.`);
     }
 
-    return { command: sub, siteId, logId, dbPath, origin, ttlSeconds, dev };
+    return { command: sub, siteId, logId, dbPath, origin, ttlSeconds, dev, write };
 }
 
 function redirectConsoleToStderr(): void {
@@ -93,7 +99,7 @@ function redirectConsoleToStderr(): void {
 
 function printUsage(): void {
     console.error(`Usage:
-  hearthlog mcp [serve] [--site <id>] [--log <id>] [--db <path>] [--ttl <sec>] [--origin <url>] [--dev]
+  hearthlog mcp [serve] [--site <id>] [--log <id>] [--db <path>] [--ttl <sec>] [--origin <url>] [--dev] [--write]
   hearthlog mcp login   [--site <id>] [--origin <url>]
   hearthlog mcp sync    [--site <id>] [--log <id>] [--db <path>] [--origin <url>] [--dev]
   hearthlog mcp status  [--site <id>] [--log <id>] [--db <path>] [--origin <url>] [--dev]`);
@@ -189,7 +195,7 @@ async function main(): Promise<void> {
     const mcp = createHearthlogMcpServer({
         engine,
         moduleMcpModules,
-        mode: 'read',
+        mode: parsed.write ? 'write' : 'read',
     });
 
     const shutdown = async () => {

@@ -40,9 +40,70 @@ function createMockLedgerFetch(state: {
         timestamp: number;
         payload: Record<string, unknown>;
         actor?: string;
+        action?: { id: string; index: number; size: number };
     }>>;
+    gatewayHandler?: (url: URL, init?: RequestInit) => Response | Promise<Response>;
 }): typeof fetch {
-    return (async (input: string | URL | Request) => {
+    const appendOne = (
+        logId: string,
+        body: {
+            requestId: string;
+            actionId?: string;
+            events: Array<{
+                id?: string;
+                type: string;
+                entityId: string;
+                baseEntityVersion?: number;
+                timestamp?: number;
+                payload: Record<string, unknown>;
+            }>;
+        },
+    ): { status: number; body: unknown } => {
+        const list = (state.eventsByLog[logId] ??= []);
+        const currentEntityVersions = new Map<string, number>();
+        for (const existing of list) {
+            currentEntityVersions.set(existing.entityId, Math.max(currentEntityVersions.get(existing.entityId) ?? 0, existing.entityVersion));
+        }
+        let head = list.length ? list[list.length - 1]!.version : 0;
+        const accepted: typeof list = [];
+        const tempVersions = new Map(currentEntityVersions);
+        for (let idx = 0; idx < body.events.length; idx++) {
+            const incoming = body.events[idx]!;
+            const current = tempVersions.get(incoming.entityId) ?? 0;
+            const expected = incoming.baseEntityVersion ?? 0;
+            if (current !== expected) {
+                return {
+                    status: 409,
+                    body: {
+                        code: 'entity_conflict',
+                        entityId: incoming.entityId,
+                        currentEntityVersion: current,
+                        currentLogVersion: head,
+                    },
+                };
+            }
+            const nextEntityVersion = current + 1;
+            tempVersions.set(incoming.entityId, nextEntityVersion);
+            head += 1;
+            accepted.push({
+                id: incoming.id ?? `srv-${head}`,
+                version: head,
+                entityId: incoming.entityId,
+                entityVersion: nextEntityVersion,
+                type: incoming.type,
+                timestamp: incoming.timestamp ?? Date.now(),
+                payload: incoming.payload,
+                actor: 'owner@example.com',
+                ...(body.actionId ? { action: { id: body.actionId, index: idx, size: body.events.length } } : {}),
+            });
+        }
+        list.push(...accepted);
+        const log = state.logs.find((entry) => entry.id === logId);
+        if (log) log.headVersion = head;
+        return { status: 200, body: { newVersion: head, events: accepted } };
+    };
+
+    return (async (input: string | URL | Request, init?: RequestInit) => {
         if (state.offline) throw new TypeError('network down');
         if (state.authExpired) {
             return new Response('<html>Cloudflare Access Login</html>', {
@@ -51,23 +112,46 @@ function createMockLedgerFetch(state: {
             });
         }
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        const method = (init?.method ?? 'GET').toUpperCase();
         if (url.pathname.endsWith('/session')) {
             return Response.json({
                 appId: 'app-test',
                 principalId: 'p-1',
-                capabilities: ['action-metadata-v1', 'workspace-restore-v1', 'event-excision-v1'],
+                capabilities: ['action-metadata-v1', 'workspace-restore-v1', 'event-excision-v1', 'append-batch-v1'],
             });
         }
         if (url.pathname.endsWith('/logs')) {
             return Response.json({ logs: state.logs });
         }
+        const appendsMatch = /\/logs\/([^/]+)\/appends$/.exec(url.pathname);
+        if (appendsMatch && method === 'POST') {
+            const logId = decodeURIComponent(appendsMatch[1]!);
+            const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                requests: Array<Parameters<typeof appendOne>[1]>;
+            };
+            const results: Array<{ status: number; body: unknown }> = [];
+            for (const req of parsed.requests) {
+                const res = appendOne(logId, req);
+                results.push(res);
+                if (res.status >= 400) break;
+            }
+            return Response.json({ results });
+        }
         const match = /\/logs\/([^/]+)\/events$/.exec(url.pathname);
         if (match) {
             const logId = decodeURIComponent(match[1]!);
+            if (method === 'POST') {
+                const body = JSON.parse(String(init?.body ?? '{}')) as Parameters<typeof appendOne>[1];
+                const res = appendOne(logId, body);
+                return Response.json(res.body, { status: res.status });
+            }
             const afterVersion = Number(url.searchParams.get('afterVersion') ?? 0);
             const all = state.eventsByLog[logId] ?? [];
             const page = all.filter((event) => event.version > afterVersion);
             return Response.json({ events: page });
+        }
+        if (state.gatewayHandler) {
+            return state.gatewayHandler(url, init);
         }
         return Response.json({ code: 'not_found', message: 'not found' }, { status: 404 });
     }) as typeof fetch;
@@ -280,6 +364,251 @@ describe('@hearthlog/mcp', () => {
             expect(staleResult._sync.stale).toBe(true);
             expect(staleResult._sync.authExpired).toBe(true);
             expect(staleResult._sync.warning).toContain('hearthlog mcp login');
+        } finally {
+            await engine.close();
+        }
+    });
+
+    it('supports --write mode with commitEvents, dryRun, undo (add/update/remove), 409 conflicts, and gatewayFetch', async () => {
+        const dir = makeTempDir();
+        const dbPath = join(dir, 'write.sqlite');
+        const ledgerState = {
+            authExpired: false,
+            offline: false,
+            logs: [
+                { id: 'log-main', name: 'Main', createdAt: '2026-01-01T00:00:00Z', headVersion: 0, lastUpdatedAt: null },
+            ],
+            eventsByLog: {
+                'log-main': [] as Array<{
+                    id: string;
+                    version: number;
+                    entityId: string;
+                    entityVersion: number;
+                    type: string;
+                    timestamp: number;
+                    payload: Record<string, unknown>;
+                    actor?: string;
+                    action?: { id: string; index: number; size: number };
+                }>,
+            },
+            gatewayHandler: (url: URL, init?: RequestInit) => {
+                const headers = new Headers(init?.headers);
+                if (url.pathname === '/api/stash-media/v1/ping') {
+                    return Response.json({ ok: true, token: headers.get('cf-access-token') });
+                }
+                return Response.json({ error: 'not found' }, { status: 404 });
+            },
+        };
+
+        const auth: AuthProvider = {
+            kind: 'cloudflared',
+            origin: 'https://jst.example.workers.dev',
+            ledgerBaseUrl: 'https://jst.example.workers.dev/api/ledger',
+            loginHint: 'Run "hearthlog mcp login --site jst".',
+            getHeaders: async () => ({ 'cf-access-token': 'write-token' }),
+            status: async () => ({
+                kind: 'cloudflared',
+                authenticated: !ledgerState.authExpired,
+                origin: 'https://jst.example.workers.dev',
+                email: 'owner@example.com',
+            }),
+        };
+
+        const engine = new McpSyncEngine({
+            site: {
+                siteId: 'jst',
+                title: 'jst',
+                features: ['calendar'],
+                dynamicEntities: false,
+            },
+            auth,
+            dbPath,
+            ttlSeconds: 30,
+            fetcher: createMockLedgerFetch(ledgerState),
+        });
+
+        const writeModule = defineMcpModule({
+            namespace: 'cal',
+            tools: [
+                defineMcpTool({
+                    name: 'save',
+                    description: 'Create or update a calendar event.',
+                    inputSchema: Type.Object({
+                        id: Type.String(),
+                        title: Type.String(),
+                        eventDate: Type.Optional(Type.String()),
+                        kind: Type.Union([Type.Literal('add'), Type.Literal('update'), Type.Literal('remove')]),
+                        dryRun: Type.Optional(Type.Boolean()),
+                    }),
+                    readOnly: false,
+                    destructiveHint: true,
+                    async execute(input, ctx) {
+                        if (input.kind === 'add') {
+                            return ctx.commitEvents(
+                                [
+                                    {
+                                        type: 'CALENDAR_EVENT_ADDED',
+                                        payload: {
+                                            id: input.id,
+                                            title: input.title,
+                                            eventDate: input.eventDate ?? '2026-12-10',
+                                            startTime: '',
+                                            notes: 'initial',
+                                            pinned: false,
+                                        },
+                                    },
+                                ],
+                                { dryRun: input.dryRun, label: `Add ${input.title}` },
+                            );
+                        }
+                        if (input.kind === 'update') {
+                            return ctx.commitEvents(
+                                [
+                                    {
+                                        type: 'CALENDAR_EVENT_UPDATED',
+                                        payload: { id: input.id, title: input.title, notes: 'edited' },
+                                    },
+                                ],
+                                { dryRun: input.dryRun, label: `Update ${input.title}` },
+                            );
+                        }
+                        return ctx.commitEvents(
+                            [{ type: 'CALENDAR_EVENT_REMOVED', payload: { id: input.id } }],
+                            { dryRun: input.dryRun, label: `Remove ${input.id}` },
+                        );
+                    },
+                }),
+                defineMcpTool({
+                    name: 'ping_gateway',
+                    description: 'Ping site gateway.',
+                    inputSchema: Type.Object({ path: Type.String() }),
+                    async execute(input, ctx) {
+                        const res = await ctx.gatewayFetch(input.path);
+                        return res.json();
+                    },
+                }),
+            ],
+        });
+
+        try {
+            const readTools = buildToolRegistry({ engine, moduleMcpModules: [writeModule], mode: 'read' });
+            expect(readTools.has('hearthlog_undo')).toBe(false);
+            expect(readTools.has('cal_save')).toBe(false);
+            expect(readTools.has('cal_ping_gateway')).toBe(true);
+
+            const writeTools = buildToolRegistry({ engine, moduleMcpModules: [writeModule], mode: 'write' });
+            expect(writeTools.has('hearthlog_undo')).toBe(true);
+            expect(writeTools.get('hearthlog_undo')!.destructiveHint).toBe(true);
+            expect(writeTools.get('cal_save')!.destructiveHint).toBe(true);
+
+            await engine.ensureSynced({ logId: 'log-main', force: true });
+
+            // gatewayFetch works for /api/* and blocks non-/api/* paths.
+            const ping = (await writeTools.get('cal_ping_gateway')!.run({ path: '/api/stash-media/v1/ping', logId: 'log-main' })) as {
+                data: { ok: boolean; token: string };
+            };
+            expect(ping.data).toEqual({ ok: true, token: 'write-token' });
+            await expect(
+                writeTools.get('cal_ping_gateway')!.run({ path: 'https://evil.example/api/x', logId: 'log-main' }),
+            ).rejects.toThrow(/site-relative/i);
+
+            // dryRun validates and previews without committing.
+            const dryRes = (await writeTools.get('cal_save')!.run({
+                id: 'e-1',
+                title: 'Dentist',
+                kind: 'add',
+                dryRun: true,
+                logId: 'log-main',
+            })) as { data: { dryRun: boolean; committed: boolean; eventCount: number } };
+            expect(dryRes.data.dryRun).toBe(true);
+            expect(dryRes.data.committed).toBe(false);
+            expect(ledgerState.eventsByLog['log-main']!.length).toBe(0);
+
+            // Real add commits, materializes locally, and records undo snapshot.
+            const addRes = (await writeTools.get('cal_save')!.run({
+                id: 'e-1',
+                title: 'Dentist',
+                kind: 'add',
+                logId: 'log-main',
+            })) as { data: { committed: boolean; actionId: string; headVersion: number } };
+            expect(addRes.data.committed).toBe(true);
+            expect(addRes.data.headVersion).toBe(1);
+
+            const afterAdd = (await writeTools.get('hearthlog_query')!.run({
+                sql: 'SELECT id, title, notes FROM calendar_events',
+                logId: 'log-main',
+            })) as { rows: Array<{ id: string; title: string; notes: string }> };
+            expect(afterAdd.rows).toEqual([{ id: 'e-1', title: 'Dentist', notes: 'initial' }]);
+
+            // Update -> undo restores previous title & notes.
+            await writeTools.get('cal_save')!.run({
+                id: 'e-1',
+                title: 'Dentist Moved',
+                kind: 'update',
+                logId: 'log-main',
+            });
+            const afterUpdate = (await writeTools.get('hearthlog_query')!.run({
+                sql: 'SELECT title, notes FROM calendar_events WHERE id = ?',
+                params: ['e-1'],
+                logId: 'log-main',
+            })) as { rows: Array<{ title: string; notes: string }> };
+            expect(afterUpdate.rows).toEqual([{ title: 'Dentist Moved', notes: 'edited' }]);
+
+            const undoUpdate = (await writeTools.get('hearthlog_undo')!.run({ logId: 'log-main' })) as {
+                committed: boolean;
+                source: string;
+            };
+            expect(undoUpdate.committed).toBe(true);
+            expect(undoUpdate.source).toBe('mcp_undo_log');
+
+            const afterUndoUpdate = (await writeTools.get('hearthlog_query')!.run({
+                sql: 'SELECT title, notes FROM calendar_events WHERE id = ?',
+                params: ['e-1'],
+                logId: 'log-main',
+            })) as { rows: Array<{ title: string; notes: string }> };
+            expect(afterUndoUpdate.rows).toEqual([{ title: 'Dentist', notes: 'initial' }]);
+
+            // Remove -> undo resurrects the record with prior fields.
+            await writeTools.get('cal_save')!.run({
+                id: 'e-1',
+                title: 'Dentist',
+                kind: 'remove',
+                logId: 'log-main',
+            });
+            const afterRemove = (await writeTools.get('hearthlog_query')!.run({
+                sql: 'SELECT id FROM calendar_events',
+                logId: 'log-main',
+            })) as { rows: Array<{ id: string }> };
+            expect(afterRemove.rows).toEqual([]);
+
+            await writeTools.get('hearthlog_undo')!.run({ logId: 'log-main' });
+            const afterUndoRemove = (await writeTools.get('hearthlog_query')!.run({
+                sql: 'SELECT id, title, notes FROM calendar_events',
+                logId: 'log-main',
+            })) as { rows: Array<{ id: string; title: string; notes: string }> };
+            expect(afterUndoRemove.rows).toEqual([{ id: 'e-1', title: 'Dentist', notes: 'initial' }]);
+
+            // Undo the original add -> removes the row cleanly.
+            await writeTools.get('hearthlog_undo')!.run({ actionId: addRes.data.actionId, logId: 'log-main' });
+            const afterUndoAdd = (await writeTools.get('hearthlog_query')!.run({
+                sql: 'SELECT id FROM calendar_events',
+                logId: 'log-main',
+            })) as { rows: Array<{ id: string }> };
+            expect(afterUndoAdd.rows).toEqual([]);
+
+            // Retired EVENT_TOMBSTONED and malformed payloads are rejected before reaching Ledger.
+            await expect(
+                engine.commitEvents({
+                    logId: 'log-main',
+                    events: [{ type: 'EVENT_TOMBSTONED', payload: { eventId: 'x' } }],
+                }),
+            ).rejects.toThrow(/retired/i);
+            await expect(
+                engine.commitEvents({
+                    logId: 'log-main',
+                    events: [{ type: 'CALENDAR_EVENT_ADDED', payload: { id: 'bad', title: '', eventDate: '2026-12-10' } }],
+                }),
+            ).rejects.toThrow(/requires title/i);
         } finally {
             await engine.close();
         }

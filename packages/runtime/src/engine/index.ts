@@ -51,11 +51,26 @@ export {
     isVersionConflictError,
 } from '../ledger/errors.js';
 export type {
+    AppendEventsRequest,
+    AppendEventsResponse,
+    IncomingEvent,
     LogMetadata,
     LogSummary,
     SessionResponse,
     StoredEvent,
 } from '../ledger/types.js';
+export {
+    CommandValidationError,
+    eventApprovalError,
+    validateCommandEventsFor,
+    type CommandEventLike,
+    type CommandValidationContext,
+} from '../commands/validate-core.js';
+export {
+    undoEvents,
+    undoTargets,
+    type UndoTarget,
+} from '../commands/undo.js';
 export {
     visibleEventConditionFor,
     isVisibleEventTypeFor,

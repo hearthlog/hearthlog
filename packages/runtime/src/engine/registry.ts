@@ -5,7 +5,7 @@
  */
 
 import { sql, type Kysely } from 'kysely';
-import { ENTITY_DEFINITIONS } from '@hearthlog/contracts/event/entity-definitions';
+import { ENTITY_DEFINITIONS, getEventPrefix } from '@hearthlog/contracts/event/entity-definitions';
 import {
     generateAddColumnDDL,
     generateDynamicTableDDL,
@@ -25,6 +25,7 @@ export interface HeadlessEntityRegistryOptions {
 
 export interface HeadlessEntityRegistry extends EntityRegistryAdapter {
     listDynamicRecords(scope: MaterializerScope): Promise<EntityTypeRecord[]>;
+    extractEntityId(event: { id: string; type: string; payload: unknown }): string;
 }
 
 export function createHeadlessEntityRegistry(options: HeadlessEntityRegistryOptions): HeadlessEntityRegistry {
@@ -36,6 +37,7 @@ export function createHeadlessEntityRegistry(options: HeadlessEntityRegistryOpti
         staticEntries.set(def.name, {
             projection,
             table: def.table,
+            eventPrefix: getEventPrefix(def),
             isDynamic: false,
         });
     }
@@ -91,6 +93,7 @@ export function createHeadlessEntityRegistry(options: HeadlessEntityRegistryOpti
                 dynamicEntries.set(record.name, {
                     projection: createProjectionConfigFromDynamic(record.name, record.table_name, fields),
                     table: record.table_name,
+                    eventPrefix: `${record.name.toUpperCase()}_`,
                     isDynamic: true,
                 });
             }
@@ -99,5 +102,34 @@ export function createHeadlessEntityRegistry(options: HeadlessEntityRegistryOpti
             dynamicEntries.clear();
         },
         listDynamicRecords,
+        extractEntityId(event: { id: string; type: string; payload: unknown }): string {
+            const payload = (event.payload && typeof event.payload === 'object' ? event.payload : {}) as Record<string, unknown>;
+            if (event.type === 'EVENT_TOMBSTONED') return `tombstone:${String(payload.eventId ?? event.id)}`;
+            if (event.type === 'EVENTS_EXCISED') return `excision:${event.id}`;
+            if (
+                event.type === 'ENTITY_TYPE_DEFINED' ||
+                event.type === 'ENTITY_TYPE_UPDATED' ||
+                event.type === 'ENTITY_TYPE_ARCHIVED'
+            ) {
+                return `entity_type:${String(payload.id ?? event.id)}`;
+            }
+            let match: { name: string; prefix: string } | null = null;
+            for (const map of [staticEntries, dynamicEntries]) {
+                for (const [name, entry] of map.entries()) {
+                    const prefix = entry.eventPrefix;
+                    if (prefix && event.type.startsWith(prefix) && (!match || prefix.length > match.prefix.length)) {
+                        match = { name, prefix };
+                    }
+                }
+            }
+            if (match && typeof payload.id === 'string' && payload.id) {
+                return `${match.name}:${payload.id}`;
+            }
+            const inferred = event.type.match(/^(.*)_(ADDED|UPDATED|REMOVED)$/);
+            if (inferred?.[1] && typeof payload.id === 'string' && payload.id) {
+                return `${inferred[1].toLowerCase()}:${payload.id}`;
+            }
+            return `unknown:${event.id}`;
+        },
     };
 }
