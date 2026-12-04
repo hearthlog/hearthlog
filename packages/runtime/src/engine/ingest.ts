@@ -298,7 +298,7 @@ export async function ingestStoredEventsWith(
                 new Set(events.filter((event) => event.version > installed).map((event) => event.id)),
             )
         ) {
-            await loadArchivedHistoryWith(deps, scope);
+            await (deps.loadArchivedHistory ? deps.loadArchivedHistory(scope) : loadArchivedHistoryWith(deps, scope));
         }
     }
 
@@ -386,7 +386,7 @@ export async function ingestStoredEventsWith(
     }
 
     if (hasDdl) {
-        await rebuildReadModelWith(deps, scope);
+        await (deps.rebuildReadModel ? deps.rebuildReadModel(scope) : rebuildReadModelWith(deps, scope));
         if (deps.updateVersionsFromEvents) {
             await deps.updateVersionsFromEvents(scope, pending);
         } else {

@@ -21,6 +21,8 @@ import type { EntityRegistryAdapter, MaterializerDeps, MaterializerScope } from 
 export interface BrowserDepsHooks {
     onCacheEventId?: (eventId: string) => void;
     onClearEventCache?: () => void;
+    rebuildReadModel?: (scope: MaterializerScope) => Promise<void>;
+    loadArchivedHistory?: (scope: MaterializerScope) => Promise<void>;
 }
 
 const browserRegistry: EntityRegistryAdapter = {
@@ -95,6 +97,8 @@ export function createBrowserMaterializerDeps(hooks: BrowserDepsHooks = {}): Mat
         },
         onCacheEventId: hooks.onCacheEventId,
         onClearEventCache: hooks.onClearEventCache,
+        rebuildReadModel: hooks.rebuildReadModel,
+        loadArchivedHistory: hooks.loadArchivedHistory,
         log: {
             info: (...args) => console.log(...args),
             warn: (...args) => console.warn(...args),

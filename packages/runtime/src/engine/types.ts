@@ -46,6 +46,8 @@ export interface MaterializerDeps {
     getLedgerClient?(): MaterializerLedgerClient;
     rebuildVersionCache?(scope: MaterializerScope): Promise<void>;
     updateVersionsFromEvents?(scope: MaterializerScope, events: readonly StoredEvent[]): Promise<void>;
+    rebuildReadModel?(scope: MaterializerScope): Promise<void>;
+    loadArchivedHistory?(scope: MaterializerScope): Promise<void>;
     verifyScopeUnchanged?(scope: MaterializerScope): Promise<void>;
     onChange?(event: { kind: 'rebuild' | 'schema'; scope: MaterializerScope }): void;
     onCacheEventId?(eventId: string): void;

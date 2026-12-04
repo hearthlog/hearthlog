@@ -16,6 +16,8 @@ import type { StoredEvent } from '../ledger/types.js';
 import { postTabChange } from '../store/tab-coordination.js';
 import { createTimer, withTiming } from '../utils/perf.js';
 import { createBrowserMaterializerDeps } from './browser-engine.js';
+import { loadArchivedHistory } from '../history/baseline.js';
+import { rebuildReadModel } from './rebuild.js';
 import {
     handleEntityTypeArchived,
     handleEntityTypeDefined,
@@ -109,6 +111,8 @@ function browserDeps() {
     return createBrowserMaterializerDeps({
         onCacheEventId: cacheEventId,
         onClearEventCache: clearEventCache,
+        rebuildReadModel: () => rebuildReadModel(),
+        loadArchivedHistory: () => loadArchivedHistory(),
     });
 }
 
