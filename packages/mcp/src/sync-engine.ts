@@ -7,35 +7,50 @@
  * `ReadModelSession` execution for module-contributed MCP tools.
  */
 
+import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
     ENTITY_DEFINITIONS,
+    getEventPrefix,
     getEventTypes,
     getPayloadKey,
     type EntityDefinition,
 } from '@hearthlog/contracts/event/entity-definitions';
 import { IMPLICIT_FEATURE_IDS } from '@hearthlog/contracts/features/core';
 import { approvedEntitiesForFeatures } from '@hearthlog/contracts/features/registry';
+import { EVENT_SCHEMAS } from '#generated/event-schemas';
 import {
+    CommandValidationError,
     createHeadlessEntityRegistry,
     createReadModelSession,
     DEFAULT_RETRY_POLICY,
     ingestStoredEventsWith,
     installBaselineWith,
     isAuthenticationError,
+    isVersionConflictError,
     LedgerClient,
     openNodeSqliteDatabase,
     rebuildIfSchemaChangedWith,
+    validateCommandEventsFor,
     visibleEventConditionFor,
+    type AppendEventsRequest,
     type HeadlessEntityRegistry,
+    type IncomingEvent,
     type LedgerConfig,
     type LogSummary,
     type MaterializerDeps,
     type NodeSqliteDatabase,
     type ReadModelSession,
     type ReadScope,
+    type StoredEvent,
 } from '@hearthlog/runtime/engine/index.js';
+import type {
+    CommitEventsOptions,
+    CommitEventsResult,
+    EventPreviewItem,
+    McpEventInput,
+} from '@hearthlog/sdk/mcp';
 import { createAccessSafeFetch, type AuthProvider, type AuthStatus } from './auth.js';
 import { withFileLock } from './lock.js';
 import { executeSandboxedQuery, type SandboxQueryResult, type ScopedTableSpec } from './query-sandbox.js';
@@ -114,6 +129,123 @@ const LOGS_CACHE_KEY = 'mcp:logs';
 const DEFAULT_LOG_KEY = 'mcp:default-log';
 const DEFAULT_TTL_SECONDS = 30;
 const PAGE_LIMIT = 512;
+const MAX_EVENTS_PER_APPEND = 500;
+const MAX_APPEND_BATCH_CHUNKS = 64;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const MCP_UNDO_LOG_DDL = `
+CREATE TABLE IF NOT EXISTS "mcp_undo_log" (
+    "tenant_id" TEXT NOT NULL,
+    "log_id" TEXT NOT NULL,
+    "action_id" TEXT NOT NULL,
+    "label" TEXT NOT NULL DEFAULT '',
+    "created_at" TEXT NOT NULL,
+    "undone_at" TEXT,
+    "entries_json" TEXT NOT NULL,
+    PRIMARY KEY ("tenant_id", "log_id", "action_id")
+);
+`;
+
+interface UndoSnapshotEntry {
+    readonly entityName: string;
+    readonly prefix: string;
+    readonly table: string;
+    readonly id: string;
+    readonly entityId: string;
+    readonly beforeRow: Record<string, unknown> | null;
+    lastKind: 'added' | 'updated' | 'removed';
+}
+
+export interface UndoActionResult extends CommitEventsResult {
+    readonly undoneActionId: string;
+    readonly source: 'mcp_undo_log' | 'history_replay';
+    readonly originalLabel?: string;
+}
+
+const STATIC_DEF_BY_NAME = new Map<string, EntityDefinition>(
+    ENTITY_DEFINITIONS.map((def) => [def.name, def]),
+);
+
+function deterministicUuid(seed: string): string {
+    const hex = createHash('sha256').update(seed).digest('hex').slice(0, 32).split('');
+    hex[12] = '4';
+    hex[16] = '8';
+    const joined = hex.join('');
+    return `${joined.slice(0, 8)}-${joined.slice(8, 12)}-${joined.slice(12, 16)}-${joined.slice(16, 20)}-${joined.slice(20, 32)}`;
+}
+
+function toUuid(candidate?: string): string {
+    if (!candidate) return randomUUID();
+    const trimmed = candidate.trim();
+    if (UUID_RE.test(trimmed)) return trimmed;
+    return deterministicUuid(trimmed);
+}
+
+function eventKindOf(type: string): 'added' | 'updated' | 'removed' | null {
+    if (type.endsWith('_ADDED')) return 'added';
+    if (type.endsWith('_UPDATED')) return 'updated';
+    if (type.endsWith('_REMOVED')) return 'removed';
+    return null;
+}
+
+function validateAgainstEventSchema(event: { id: string; type: string; payload: Record<string, unknown> }): void {
+    const schema = EVENT_SCHEMAS[event.type];
+    if (!schema) return;
+    if (typeof event.payload.id !== 'string' || !event.payload.id.trim()) {
+        throw new CommandValidationError(`Event ${event.id} (${event.type}) requires a non-empty string id`);
+    }
+    if (schema.kind === 'added') {
+        for (const reqKey of schema.required) {
+            const val = event.payload[reqKey];
+            const kind = schema.fields[reqKey];
+            if (val === undefined || val === null || (kind === 'string' && val === '')) {
+                throw new CommandValidationError(`Event ${event.id} (${event.type}) requires ${reqKey}`);
+            }
+        }
+    }
+    for (const [key, val] of Object.entries(event.payload)) {
+        if (key === 'id' || val === undefined || val === null) continue;
+        const expected = schema.fields[key];
+        if (!expected) continue;
+        if (expected === 'number') {
+            if (typeof val !== 'number' || !Number.isFinite(val)) {
+                throw new CommandValidationError(`Event ${event.id} (${event.type}) field ${key} must be a finite number`);
+            }
+        } else if (typeof val !== expected) {
+            throw new CommandValidationError(`Event ${event.id} (${event.type}) field ${key} must be a ${expected}`);
+        }
+    }
+}
+
+function rowToEventPayload(row: Record<string, unknown>, def: EntityDefinition): Record<string, unknown> {
+    const payload: Record<string, unknown> = { id: String(row.id) };
+    for (const field of def.fields) {
+        const key = getPayloadKey(field);
+        const raw = row[field.name];
+        if (raw === null || raw === undefined) {
+            if (field.required) {
+                if (field.type === 'boolean') {
+                    payload[key] = Boolean(field.default ?? false);
+                } else if (field.type === 'number') {
+                    payload[key] = typeof field.default === 'number' ? field.default : 0;
+                } else {
+                    payload[key] = typeof field.default === 'string' && !field.default.includes('(') ? field.default : '';
+                }
+            } else {
+                payload[key] = null;
+            }
+            continue;
+        }
+        if (field.type === 'boolean') {
+            payload[key] = Boolean(raw);
+        } else if (field.type === 'number') {
+            payload[key] = typeof raw === 'number' ? raw : Number(raw);
+        } else {
+            payload[key] = String(raw);
+        }
+    }
+    return payload;
+}
 
 export function defaultMcpDatabasePath(siteId: string): string {
     const xdg = process.env.XDG_DATA_HOME?.trim();
@@ -155,6 +287,7 @@ export class McpSyncEngine {
     private readonly nodeDb: NodeSqliteDatabase;
     private readonly registry: HeadlessEntityRegistry;
     private readonly client: LedgerClient;
+    private readonly safeFetch: typeof fetch;
     private readonly now: () => number;
     private pinnedLogId: string | null;
 
@@ -174,13 +307,14 @@ export class McpSyncEngine {
             path: this.dbPath,
             approvedTables: this.approvedEntities.tables,
         });
+        this.nodeDb.sqlite.exec(MCP_UNDO_LOG_DDL);
         this.registry = createHeadlessEntityRegistry({
             db: this.nodeDb.database,
             approvedEntityNames: this.approvedEntities.entityNames,
             dynamicEntities: options.site.dynamicEntities,
         });
 
-        const safeFetch = createAccessSafeFetch(options.fetcher ?? globalThis.fetch, () => {
+        this.safeFetch = createAccessSafeFetch(options.fetcher ?? globalThis.fetch, () => {
             this.auth.invalidate?.();
         });
         const ledgerConfig: LedgerConfig = {
@@ -188,7 +322,7 @@ export class McpSyncEngine {
             timeout: 15_000,
             retryPolicy: { ...DEFAULT_RETRY_POLICY, maxRetries: 1, initialDelayMs: 250, maxDelayMs: 1000 },
             enableRealtime: false,
-            fetcher: safeFetch,
+            fetcher: this.safeFetch,
             getHeaders: () => options.auth.getHeaders(),
         };
         this.client = new LedgerClient(ledgerConfig);
@@ -639,5 +773,490 @@ export class McpSyncEngine {
             },
         );
         return fn(session, scope, now);
+    }
+
+    /**
+     * Authenticated `fetch` against a `/api/...` route on the site's deployed origin,
+     * reusing the active `cloudflared` / local-dev auth headers and Access expiry detection.
+     */
+    async gatewayFetch(path: string, init?: RequestInit): Promise<Response> {
+        if (!path.startsWith('/api/') || path.startsWith('//')) {
+            throw new Error(`gatewayFetch only permits site-relative "/api/..." paths (received "${path}")`);
+        }
+        const originUrl = new URL(this.auth.origin);
+        const target = new URL(path, originUrl);
+        if (target.origin !== originUrl.origin || !target.pathname.startsWith('/api/')) {
+            throw new Error(`gatewayFetch refused out-of-scope URL "${target.toString()}"`);
+        }
+        const authHeaders = await this.auth.getHeaders();
+        const headers = new Headers(init?.headers);
+        for (const [key, value] of Object.entries(authHeaders)) {
+            headers.set(key, value);
+        }
+        return this.safeFetch(target.toString(), {
+            ...init,
+            headers,
+        });
+    }
+
+    private async pullLatestLocked(logId: string): Promise<number> {
+        const deps = this.materializerDeps();
+        const scope = { tenantId: this.site.siteId, logId };
+        await rebuildIfSchemaChangedWith(deps, scope);
+        let progress = await this.getLocalProgress(logId);
+        if (progress.headVersion === 0) {
+            try {
+                const maintenance = await this.client.getLogMaintenance(logId);
+                if (maintenance?.checkpoint && maintenance.checkpoint.throughVersion > 0) {
+                    await installBaselineWith(deps, maintenance.checkpoint, scope);
+                    progress = await this.getLocalProgress(logId);
+                }
+            } catch {
+                // Fall back to paged replay if maintenance endpoint is unavailable.
+            }
+        }
+        let cursor = progress.headVersion;
+        while (true) {
+            const page = await this.client.getEventPage(logId, cursor, PAGE_LIMIT);
+            if (page.length === 0) break;
+            await ingestStoredEventsWith(deps, scope, page);
+            cursor = page[page.length - 1]!.version;
+            if (page.length < PAGE_LIMIT) break;
+        }
+        const syncedAt = new Date(this.now()).toISOString();
+        await this.nodeDb.database
+            .insertInto('log_sync_state')
+            .values({
+                tenant_id: scope.tenantId,
+                log_id: scope.logId,
+                downloaded_head_version: cursor,
+                projected_head_version: cursor,
+                last_synced_at: syncedAt,
+            })
+            .onConflict((oc) =>
+                oc.columns(['tenant_id', 'log_id']).doUpdateSet({
+                    downloaded_head_version: cursor,
+                    projected_head_version: cursor,
+                    last_synced_at: syncedAt,
+                }),
+            )
+            .execute();
+        await this.registry.loadDynamic(scope);
+        return cursor;
+    }
+
+    private captureUndoSnapshots(
+        scope: { tenantId: string; logId: string },
+        events: ReadonlyArray<{ type: string; entityId: string; payload: Record<string, unknown> }>,
+    ): UndoSnapshotEntry[] {
+        const byEntity = new Map<string, UndoSnapshotEntry>();
+        for (const event of events) {
+            const kind = eventKindOf(event.type);
+            if (!kind) continue;
+            const sep = event.entityId.indexOf(':');
+            if (sep <= 0) continue;
+            const entityName = event.entityId.slice(0, sep);
+            const recordId = event.entityId.slice(sep + 1);
+            const def = STATIC_DEF_BY_NAME.get(entityName);
+            if (!def || !this.approvedEntities.tables.has(def.table)) continue;
+
+            const existing = byEntity.get(event.entityId);
+            if (existing) {
+                existing.lastKind = kind;
+                continue;
+            }
+            const row = this.nodeDb.sqlite
+                .prepare(`SELECT * FROM "${def.table}" WHERE "tenant_id" = ? AND "log_id" = ? AND "id" = ?`)
+                .get(scope.tenantId, scope.logId, recordId) as Record<string, unknown> | undefined;
+            byEntity.set(event.entityId, {
+                entityName,
+                prefix: getEventPrefix(def),
+                table: def.table,
+                id: recordId,
+                entityId: event.entityId,
+                beforeRow: row ? { ...row } : null,
+                lastKind: kind,
+            });
+        }
+        return [...byEntity.values()];
+    }
+
+    /**
+     * Online-only direct-append commit to Ledger with optimistic entity-version locking,
+     * local validation, optional `dryRun` preview, immediate local SQLite materialization,
+     * and local before-state capture in `mcp_undo_log`.
+     */
+    async commitEvents(
+        options: {
+            readonly logId: string;
+            readonly events: readonly McpEventInput[];
+            readonly recordUndo?: boolean;
+        } & CommitEventsOptions,
+    ): Promise<CommitEventsResult> {
+        const { logId, dryRun = false } = options;
+        if (options.events.length === 0) {
+            throw new CommandValidationError('commitEvents requires at least one event');
+        }
+
+        return this.withSyncLock(async () => {
+            const scope = { tenantId: this.site.siteId, logId };
+            let headVersion = (await this.getLocalProgress(logId)).headVersion;
+
+            if (!dryRun) {
+                try {
+                    headVersion = await this.pullLatestLocked(logId);
+                } catch (error: unknown) {
+                    const { authExpired, message } = isOfflineOrAuthError(error);
+                    throw new Error(
+                        authExpired
+                            ? `Cannot write: Cloudflare Access session is missing or expired. ${this.auth.loginHint}`
+                            : `Cannot write while offline or unable to reach Ledger: ${message}`,
+                    );
+                }
+            } else {
+                await this.registry.loadDynamic(scope);
+            }
+
+            const baseTimestamp = this.now();
+            const normalized = options.events.map((event) => ({
+                id: toUuid(event.id),
+                type: event.type,
+                timestamp: event.timestamp ?? baseTimestamp,
+                payload: event.payload,
+            }));
+
+            validateCommandEventsFor(normalized, {
+                features: this.enabledFeatures,
+                dynamicEntities: this.site.dynamicEntities,
+            });
+            for (const event of normalized) {
+                validateAgainstEventSchema(event);
+            }
+
+            const withEntity = normalized.map((event) => ({
+                ...event,
+                entityId: this.registry.extractEntityId(event),
+            }));
+
+            const uniqueEntityIds = [...new Set(withEntity.map((event) => event.entityId))];
+            const versionMap = new Map<string, number>();
+            for (let offset = 0; offset < uniqueEntityIds.length; offset += 400) {
+                const slice = uniqueEntityIds.slice(offset, offset + 400);
+                const rows = await this.nodeDb.database
+                    .selectFrom('entity_versions')
+                    .select(['entity_id', 'current_version'])
+                    .where('tenant_id', '=', scope.tenantId)
+                    .where('log_id', '=', scope.logId)
+                    .where('entity_id', 'in', slice)
+                    .execute();
+                for (const row of rows) {
+                    versionMap.set(row.entity_id, Number(row.current_version));
+                }
+            }
+
+            const incoming: IncomingEvent[] = [];
+            const preview: EventPreviewItem[] = [];
+            for (const event of withEntity) {
+                const currentVersion = versionMap.get(event.entityId) ?? 0;
+                const item: IncomingEvent = {
+                    id: event.id,
+                    type: event.type,
+                    entityId: event.entityId,
+                    ...(currentVersion > 0 ? { baseEntityVersion: currentVersion } : {}),
+                    timestamp: event.timestamp,
+                    payload: event.payload,
+                };
+                incoming.push(item);
+                preview.push({
+                    id: event.id,
+                    type: event.type,
+                    entityId: event.entityId,
+                    ...(currentVersion > 0 ? { baseEntityVersion: currentVersion } : {}),
+                    payload: event.payload,
+                });
+                versionMap.set(event.entityId, currentVersion + 1);
+            }
+
+            const actionId = toUuid(options.actionId);
+            const eventIds = normalized.map((event) => event.id);
+
+            if (dryRun) {
+                return {
+                    dryRun: true,
+                    committed: false,
+                    logId,
+                    actionId,
+                    eventCount: normalized.length,
+                    eventIds,
+                    headVersion,
+                    eventsPreview: preview.slice(0, 100),
+                };
+            }
+
+            const undoSnapshots = options.recordUndo === false
+                ? []
+                : this.captureUndoSnapshots(scope, withEntity);
+
+            const requests: AppendEventsRequest[] = [];
+            for (let offset = 0; offset < incoming.length; offset += MAX_EVENTS_PER_APPEND) {
+                const chunk = incoming.slice(offset, offset + MAX_EVENTS_PER_APPEND);
+                const chunkIndex = Math.floor(offset / MAX_EVENTS_PER_APPEND);
+                const requestId = chunkIndex === 0
+                    ? toUuid(options.submissionId ?? actionId)
+                    : toUuid(`${options.submissionId ?? actionId}:chunk:${chunkIndex}`);
+                requests.push({
+                    requestId,
+                    actionId,
+                    events: chunk,
+                });
+            }
+
+            const accepted: StoredEvent[] = [];
+            let latestVersion = headVersion;
+
+            try {
+                if (requests.length === 1) {
+                    const response = await this.client.appendEvents(logId, requests[0]!);
+                    accepted.push(...response.events);
+                    latestVersion = Math.max(latestVersion, response.newVersion);
+                } else {
+                    for (let offset = 0; offset < requests.length; offset += MAX_APPEND_BATCH_CHUNKS) {
+                        const batchSlice = requests.slice(offset, offset + MAX_APPEND_BATCH_CHUNKS);
+                        const results = await this.client.appendEventBatches(logId, batchSlice);
+                        for (const result of results) {
+                            if (result.ok) {
+                                accepted.push(...result.response.events);
+                                latestVersion = Math.max(latestVersion, result.response.newVersion);
+                            } else {
+                                if (accepted.length > 0) {
+                                    await ingestStoredEventsWith(this.materializerDeps(), scope, accepted);
+                                }
+                                throw result.error;
+                            }
+                        }
+                    }
+                }
+            } catch (error: unknown) {
+                if (isVersionConflictError(error)) {
+                    try {
+                        await this.pullLatestLocked(logId);
+                    } catch {
+                        // Best-effort refresh before surfacing conflict.
+                    }
+                    throw new Error(
+                        `Version conflict while committing to Ledger (${error.message}). Local state has been refreshed; inspect the updated record and retry.`,
+                    );
+                }
+                throw error;
+            }
+
+            if (accepted.length > 0) {
+                await ingestStoredEventsWith(this.materializerDeps(), scope, accepted);
+                const syncedAt = new Date(this.now()).toISOString();
+                await this.nodeDb.database
+                    .insertInto('log_sync_state')
+                    .values({
+                        tenant_id: scope.tenantId,
+                        log_id: scope.logId,
+                        downloaded_head_version: latestVersion,
+                        projected_head_version: latestVersion,
+                        last_synced_at: syncedAt,
+                    })
+                    .onConflict((oc) =>
+                        oc.columns(['tenant_id', 'log_id']).doUpdateSet({
+                            downloaded_head_version: latestVersion,
+                            projected_head_version: latestVersion,
+                            last_synced_at: syncedAt,
+                        }),
+                    )
+                    .execute();
+            }
+
+            if (options.recordUndo !== false && undoSnapshots.length > 0) {
+                this.nodeDb.sqlite
+                    .prepare(
+                        `INSERT OR REPLACE INTO "mcp_undo_log" ("tenant_id", "log_id", "action_id", "label", "created_at", "undone_at", "entries_json")
+                         VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+                    )
+                    .run(
+                        scope.tenantId,
+                        scope.logId,
+                        actionId,
+                        options.label ?? '',
+                        new Date(this.now()).toISOString(),
+                        JSON.stringify(undoSnapshots),
+                    );
+            }
+
+            return {
+                dryRun: false,
+                committed: true,
+                logId,
+                actionId,
+                eventCount: accepted.length,
+                eventIds: accepted.map((event) => event.id),
+                headVersion: latestVersion,
+            };
+        });
+    }
+
+    /**
+     * Undo a prior action via append-only forward compensating events (`*_ADDED`, `*_UPDATED`,
+     * `*_REMOVED`). Uses `mcp_undo_log` before-state snapshots for MCP actions and falls back
+     * to reconstructing prior entity states from `projection_events` for non-MCP actions.
+     */
+    async undoAction(options: {
+        readonly logId: string;
+        readonly actionId?: string;
+        readonly dryRun?: boolean;
+    }): Promise<UndoActionResult> {
+        const scope = { tenantId: this.site.siteId, logId: options.logId };
+        const lookupRow = options.actionId
+            ? (this.nodeDb.sqlite
+                .prepare(
+                    `SELECT action_id, label, undone_at, entries_json FROM "mcp_undo_log"
+                     WHERE tenant_id = ? AND log_id = ? AND action_id = ?`,
+                )
+                .get(scope.tenantId, scope.logId, options.actionId) as
+                | { action_id: string; label: string; undone_at: string | null; entries_json: string }
+                | undefined)
+            : (this.nodeDb.sqlite
+                .prepare(
+                    `SELECT action_id, label, undone_at, entries_json FROM "mcp_undo_log"
+                     WHERE tenant_id = ? AND log_id = ? AND undone_at IS NULL
+                     ORDER BY rowid DESC LIMIT 1`,
+                )
+                .get(scope.tenantId, scope.logId) as
+                | { action_id: string; label: string; undone_at: string | null; entries_json: string }
+                | undefined);
+
+        const compensating: McpEventInput[] = [];
+        let targetActionId = options.actionId ?? '';
+        let source: 'mcp_undo_log' | 'history_replay' = 'mcp_undo_log';
+        let originalLabel: string | undefined;
+
+        if (lookupRow) {
+            if (lookupRow.undone_at) {
+                throw new Error(`Action "${lookupRow.action_id}" was already undone at ${lookupRow.undone_at}.`);
+            }
+            targetActionId = lookupRow.action_id;
+            originalLabel = lookupRow.label || undefined;
+            const entries = JSON.parse(lookupRow.entries_json) as UndoSnapshotEntry[];
+            for (const entry of [...entries].reverse()) {
+                const def = STATIC_DEF_BY_NAME.get(entry.entityName);
+                if (!def) continue;
+                if (entry.beforeRow === null && entry.lastKind !== 'removed') {
+                    compensating.push({ type: `${entry.prefix}REMOVED`, payload: { id: entry.id } });
+                } else if (entry.beforeRow !== null && entry.lastKind === 'removed') {
+                    compensating.push({ type: `${entry.prefix}ADDED`, payload: rowToEventPayload(entry.beforeRow, def) });
+                } else if (entry.beforeRow !== null && entry.lastKind !== 'removed') {
+                    compensating.push({ type: `${entry.prefix}UPDATED`, payload: rowToEventPayload(entry.beforeRow, def) });
+                }
+            }
+        } else {
+            if (!options.actionId) {
+                throw new Error('No recent MCP action is available to undo. Pass an explicit actionId from hearthlog_history.');
+            }
+            source = 'history_replay';
+            targetActionId = options.actionId;
+            const actionRows = await this.nodeDb.database
+                .selectFrom('projection_events')
+                .select(['id', 'type', 'entity_id', 'log_version', 'payload'])
+                .where('tenant_id', '=', scope.tenantId)
+                .where('log_id', '=', scope.logId)
+                .where('action_id', '=', options.actionId)
+                .where('is_tombstoned', '=', 0)
+                .where('projection_state', '=', 'effective')
+                .orderBy('log_version', 'asc')
+                .orderBy('local_sequence', 'asc')
+                .execute();
+            if (actionRows.length === 0) {
+                throw new Error(`No effective events found for actionId "${options.actionId}".`);
+            }
+            const minVersion = Math.min(...actionRows.map((row) => row.log_version ?? Number.MAX_SAFE_INTEGER));
+            const entityOrder = new Map<string, { entityName: string; recordId: string; lastKind: 'added' | 'updated' | 'removed' }>();
+            for (const row of actionRows) {
+                const kind = eventKindOf(row.type);
+                if (!kind || !row.entity_id) continue;
+                const sep = row.entity_id.indexOf(':');
+                if (sep <= 0) continue;
+                entityOrder.set(row.entity_id, {
+                    entityName: row.entity_id.slice(0, sep),
+                    recordId: row.entity_id.slice(sep + 1),
+                    lastKind: kind,
+                });
+            }
+            for (const [entityId, info] of [...entityOrder.entries()].reverse()) {
+                const def = STATIC_DEF_BY_NAME.get(info.entityName);
+                if (!def) continue;
+                const prefix = getEventPrefix(def);
+                const priorEvents = await this.nodeDb.database
+                    .selectFrom('projection_events')
+                    .select(['type', 'payload'])
+                    .where('tenant_id', '=', scope.tenantId)
+                    .where('log_id', '=', scope.logId)
+                    .where('entity_id', '=', entityId)
+                    .where('log_version', '<', minVersion)
+                    .where('is_tombstoned', '=', 0)
+                    .where('projection_state', '=', 'effective')
+                    .orderBy('log_version', 'asc')
+                    .orderBy('local_sequence', 'asc')
+                    .execute();
+                const priorPayload = priorEvents.reduce<Record<string, unknown> | null>((acc, prev) => {
+                    const prevKind = eventKindOf(prev.type);
+                    if (prevKind === 'removed') {
+                        return null;
+                    }
+                    if (prevKind === 'added' || prevKind === 'updated') {
+                        const parsed = JSON.parse(prev.payload) as Record<string, unknown>;
+                        return acc ? { ...acc, ...parsed } : { ...parsed };
+                    }
+                    return acc;
+                }, null);
+                if (priorPayload === null && info.lastKind !== 'removed') {
+                    compensating.push({ type: `${prefix}REMOVED`, payload: { id: info.recordId } });
+                } else if (priorPayload !== null && info.lastKind === 'removed') {
+                    compensating.push({ type: `${prefix}ADDED`, payload: { ...priorPayload, id: info.recordId } });
+                } else if (priorPayload !== null && info.lastKind !== 'removed') {
+                    const restorePayload: Record<string, unknown> = { ...priorPayload, id: info.recordId };
+                    for (const row of actionRows) {
+                        if (row.entity_id !== entityId) continue;
+                        const parsed = JSON.parse(row.payload) as Record<string, unknown>;
+                        for (const key of Object.keys(parsed)) {
+                            if (key !== 'id' && !(key in restorePayload)) {
+                                restorePayload[key] = null;
+                            }
+                        }
+                    }
+                    compensating.push({ type: `${prefix}UPDATED`, payload: restorePayload });
+                }
+            }
+        }
+
+        if (compensating.length === 0) {
+            throw new Error(`Action "${targetActionId}" produced no reversible standard entity changes.`);
+        }
+
+        const commitResult = await this.commitEvents({
+            logId: options.logId,
+            events: compensating,
+            dryRun: options.dryRun,
+            submissionId: `undo:${targetActionId}`,
+            label: `Undo ${targetActionId}`,
+            recordUndo: false,
+        });
+
+        if (!options.dryRun && lookupRow) {
+            this.nodeDb.sqlite
+                .prepare(`UPDATE "mcp_undo_log" SET "undone_at" = ? WHERE tenant_id = ? AND log_id = ? AND action_id = ?`)
+                .run(new Date(this.now()).toISOString(), scope.tenantId, scope.logId, lookupRow.action_id);
+        }
+
+        return {
+            ...commitResult,
+            undoneActionId: targetActionId,
+            source,
+            ...(originalLabel ? { originalLabel } : {}),
+        };
     }
 }

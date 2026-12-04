@@ -3,13 +3,23 @@
  * over `@modelcontextprotocol/sdk` (`stdio` transport).
  */
 
+import { readFileSync } from 'node:fs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { McpModuleDefinition, McpToolDefinition } from '@hearthlog/sdk/mcp';
+import type { CommitEventsOptions, McpEventInput, McpModuleDefinition, McpToolDefinition } from '@hearthlog/sdk/mcp';
 import { Type, type Static, type TObject, type TProperties } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
 import type { McpSyncEngine, SyncReport } from './sync-engine.js';
+
+const PACKAGE_VERSION = (() => {
+    try {
+        const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string };
+        return manifest.version ?? '0.0.0';
+    } catch {
+        return '0.0.0';
+    }
+})();
 
 export interface HearthlogMcpServerOptions {
     readonly engine: McpSyncEngine;
@@ -23,6 +33,7 @@ interface RegisteredTool {
     readonly description: string;
     readonly inputSchema: TObject<TProperties>;
     readonly readOnly: boolean;
+    readonly destructiveHint: boolean;
     readonly run: (args: Record<string, unknown>) => Promise<unknown>;
 }
 
@@ -57,6 +68,12 @@ const HistoryInput = Type.Object({
     beforeVersion: Type.Optional(Type.Integer({ minimum: 1, description: 'Return events strictly before this log version (for pagination).' })),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, description: 'Maximum events to return (default 50, max 200).' })),
     logId: Type.Optional(Type.String({ description: 'Optional log ID to inspect instead of the default log.' })),
+});
+
+const UndoInput = Type.Object({
+    actionId: Type.Optional(Type.String({ description: 'Action ID to undo (omit to undo the most recent MCP write action on this log).' })),
+    dryRun: Type.Optional(Type.Boolean({ description: 'Preview compensating events without committing (default false).' })),
+    logId: Type.Optional(Type.String({ description: 'Optional log ID instead of the active default log.' })),
 });
 
 function formatValidationErrors(schema: TObject<TProperties>, value: unknown): string {
@@ -117,6 +134,7 @@ export function buildToolRegistry(options: HearthlogMcpServerOptions): Map<strin
         description: 'Return Hearthlog MCP status: active site, Cloudflare Access auth state & expiry, default log, local synced head version, and available tools.',
         inputSchema: StatusInput,
         readOnly: true,
+        destructiveHint: false,
         async run(raw) {
             const args = raw as Static<typeof StatusInput>;
             const status = await engine.status(args.logId);
@@ -133,6 +151,7 @@ export function buildToolRegistry(options: HearthlogMcpServerOptions): Map<strin
         description: 'List available Hearthlog logs for this site (with fork lineage and active default log).',
         inputSchema: LogsInput,
         readOnly: true,
+        destructiveHint: false,
         async run(raw) {
             const args = raw as Static<typeof LogsInput>;
             const listed = await engine.listLogs({ refresh: args.refresh ?? true });
@@ -152,6 +171,7 @@ export function buildToolRegistry(options: HearthlogMcpServerOptions): Map<strin
         description: 'Force an immediate incremental sync from Hearthlog Ledger into the local SQLite read model.',
         inputSchema: SyncInput,
         readOnly: true,
+        destructiveHint: false,
         async run(raw) {
             const args = raw as Static<typeof SyncInput>;
             return engine.ensureSynced({ logId: args.logId, force: true });
@@ -163,6 +183,7 @@ export function buildToolRegistry(options: HearthlogMcpServerOptions): Map<strin
         description: 'Inspect all materialized Hearthlog entity tables (static module entities and dynamic user-defined entities), columns, types, indexes, and event types.',
         inputSchema: SchemaInput,
         readOnly: true,
+        destructiveHint: false,
         async run(raw) {
             const args = raw as Static<typeof SchemaInput>;
             const sync = await engine.ensureSynced({ logId: args.logId });
@@ -188,6 +209,7 @@ export function buildToolRegistry(options: HearthlogMcpServerOptions): Map<strin
         description: 'Run a strictly read-only SQLite SELECT/WITH query against the active log\'s scoped entity views (no tenant_id/log_id filters required). Call hearthlog_schema first to see available tables and columns.',
         inputSchema: QueryInput,
         readOnly: true,
+        destructiveHint: false,
         async run(raw) {
             const args = raw as Static<typeof QueryInput>;
             const sync = await engine.ensureSynced({ logId: args.logId });
@@ -212,6 +234,7 @@ export function buildToolRegistry(options: HearthlogMcpServerOptions): Map<strin
         description: 'Inspect effective event history for the active log, optionally filtered by entityId or entityType.',
         inputSchema: HistoryInput,
         readOnly: true,
+        destructiveHint: false,
         async run(raw) {
             const args = raw as Static<typeof HistoryInput>;
             const sync = await engine.ensureSynced({ logId: args.logId });
@@ -233,6 +256,35 @@ export function buildToolRegistry(options: HearthlogMcpServerOptions): Map<strin
         },
     });
 
+    if (mode === 'write') {
+        register({
+            name: 'hearthlog_undo',
+            description: 'Undo a prior MCP or History action by appending forward compensating events (`*_ADDED`, `*_UPDATED`, `*_REMOVED`) to restore previous record states.',
+            inputSchema: UndoInput,
+            readOnly: false,
+            destructiveHint: true,
+            async run(raw) {
+                const args = raw as Static<typeof UndoInput>;
+                const sync = await engine.ensureSynced({ logId: args.logId, force: true });
+                if (!sync.logId) {
+                    throw new Error(sync.warning ?? 'No active log is available.');
+                }
+                if (sync.stale) {
+                    throw new Error(sync.warning ?? 'Cannot undo while offline or unauthenticated.');
+                }
+                const result = await engine.undoAction({
+                    logId: sync.logId,
+                    actionId: args.actionId,
+                    dryRun: args.dryRun,
+                });
+                return {
+                    ...result,
+                    _sync: attachSyncMeta({ ...sync, headVersion: result.headVersion }),
+                };
+            },
+        });
+    }
+
     for (const moduleDef of options.moduleMcpModules ?? []) {
         if (moduleDef.namespace === 'hearthlog') {
             throw new Error('Modules may not use the reserved "hearthlog" MCP namespace.');
@@ -247,24 +299,44 @@ export function buildToolRegistry(options: HearthlogMcpServerOptions): Map<strin
                 description: toolDef.description,
                 inputSchema: schema,
                 readOnly: isReadOnly,
+                destructiveHint: Boolean(toolDef.destructiveHint),
                 async run(raw) {
                     const logId = typeof raw.logId === 'string' && raw.logId ? raw.logId : undefined;
-                    const sync = await engine.ensureSynced({ logId });
+                    const sync = await engine.ensureSynced({ logId, force: !isReadOnly });
                     if (!sync.logId) {
                         throw new Error(sync.warning ?? 'No active log is available.');
                     }
-                    const data = await engine.withReadSession(sync.logId, (session, scope, now) =>
+                    const authStatus = await engine.auth.status();
+                    const activeLogId = sync.logId;
+                    let latestHeadVersion = sync.headVersion;
+                    const data = await engine.withReadSession(activeLogId, (session, scope, now) =>
                         toolDef.execute(raw, {
                             session,
                             scope,
                             view: session.view,
                             now,
                             mode,
+                            authEmail: authStatus.email,
+                            async commitEvents(events: readonly McpEventInput[], commitOptions?: CommitEventsOptions) {
+                                if (mode !== 'write') {
+                                    throw new Error('Write tools require running hearthlog mcp serve with --write.');
+                                }
+                                const committed = await engine.commitEvents({
+                                    logId: activeLogId,
+                                    events,
+                                    ...commitOptions,
+                                });
+                                latestHeadVersion = committed.headVersion;
+                                return committed;
+                            },
+                            gatewayFetch(path: string, init?: RequestInit) {
+                                return engine.gatewayFetch(path, init);
+                            },
                         }),
                     );
                     return {
                         data,
-                        _sync: attachSyncMeta(sync),
+                        _sync: attachSyncMeta({ ...sync, headVersion: latestHeadVersion }),
                     };
                 },
             });
@@ -279,7 +351,7 @@ export function createHearthlogMcpServer(options: HearthlogMcpServerOptions) {
     const server = new Server(
         {
             name: `hearthlog-${options.engine.site.siteId}`,
-            version: options.version ?? '0.13.18',
+            version: options.version ?? PACKAGE_VERSION,
         },
         {
             capabilities: {
@@ -295,7 +367,7 @@ export function createHearthlogMcpServer(options: HearthlogMcpServerOptions) {
             inputSchema: tool.inputSchema as unknown as Record<string, unknown>,
             annotations: {
                 readOnlyHint: tool.readOnly,
-                destructiveHint: false,
+                destructiveHint: tool.destructiveHint,
                 openWorldHint: false,
             },
         })),

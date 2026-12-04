@@ -9,6 +9,7 @@ export type MaterializerScope = Scope;
 export interface EntityRegistryEntryLike {
     readonly projection: EntityProjectionConfig;
     readonly table: string;
+    readonly eventPrefix?: string;
     readonly isDynamic?: boolean;
 }
 
