@@ -8,8 +8,7 @@
  */
 
 import { sql, type RawBuilder, type Transaction } from 'kysely';
-import type { ActiveContext, Database } from '../db/index.js';
-import { requireActiveContext } from '../db/index.js';
+import type { ActiveContext, Database } from '../db/types.js';
 
 /**
  * Configuration for an entity field projection
@@ -352,7 +351,7 @@ export function createEntityProjector(config: EntityProjectionConfig) {
         // Otherwise, construct it from the config and payload ID.
         // This ensures consistency between what's in raw_events and what we query for.
         const fullEntityId = entityIdOverride || `${config.entityName}:${id}`;
-        const scope = context ?? await requireActiveContext();
+        const scope = context ?? await (await import('../db/index.js')).requireActiveContext();
 
         // Delete existing entry for this scope + entity id
         await tx.deleteFrom(config.tableName as keyof Database)

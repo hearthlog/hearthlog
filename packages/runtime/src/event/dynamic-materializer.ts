@@ -1,5 +1,5 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
-import type { Database } from '../db/index.js';
+import type { Database } from '../db/types.js';
 import {
     generateAddColumnDDL,
     generateDynamicTableDDL,
@@ -12,10 +12,41 @@ import {
     type EntityCalendarSource,
 } from '@hearthlog/contracts/calendar/config';
 import { ENTITY_DEFINITIONS } from '@hearthlog/contracts/event/entity-definitions';
-import { createProjectionConfigFromDynamic, loadDynamicEntityTypes } from './dynamic-entities.js';
 import type { DynamicFieldDefinition } from './meta-entity-types.js';
-import type { EntityProjectionConfig } from './projection-builder.js';
+import type { EntityProjectionConfig, FieldConfig } from './projection-builder.js';
 import { qualifiedIdentifier } from './projection-builder.js';
+
+/**
+ * Create a projection config from dynamic field definitions (pure, headless).
+ */
+export function createProjectionConfigFromDynamic(
+    entityName: string,
+    tableName: string,
+    fields: DynamicFieldDefinition[],
+): EntityProjectionConfig {
+    const eventPrefix = entityName.toUpperCase() + '_';
+
+    return {
+        entityName,
+        tableName,
+        entityIdAlias: `${entityName}_id`,
+        eventTypes: [
+            `${eventPrefix}ADDED`,
+            `${eventPrefix}UPDATED`,
+            `${eventPrefix}REMOVED`,
+        ],
+        removedEventType: `${eventPrefix}REMOVED`,
+        fields: fields.map((f): FieldConfig => ({
+            name: f.name,
+            payloadKey: f.payloadKey,
+            cast: f.type === 'number' ? 'REAL' :
+                f.type === 'boolean' ? 'INTEGER' :
+                    undefined,
+            default: f.default as string | number | null | undefined,
+            required: f.required,
+        })),
+    };
+}
 
 type MaterializerDatabase = Kysely<Database> | Transaction<Database>;
 
@@ -96,6 +127,7 @@ export async function materializeDynamicEntities(
     }
 
     if (options.registerLive) {
+        const { loadDynamicEntityTypes } = await import('./dynamic-entities.js');
         await loadDynamicEntityTypes();
     }
 

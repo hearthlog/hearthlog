@@ -87,9 +87,9 @@ export function inputHash({ siteId, all = false }: Pick<BuildOptions, "siteId" |
 }
 
 function outputs(siteId: string, all: boolean): string[] {
-    const shared = ["modules", "module-icons", "module-repositories", "types", "schema", "standard-commands", "standard-db", "event-schemas"]
+    const shared = ["modules", "module-icons", "module-repositories", "module-mcp", "types", "schema", "standard-commands", "standard-db", "event-schemas"]
         .map((name) => join(GENERATED_DIRECTORY, "src", `${name}.generated.ts`));
-    if (all) return shared.slice(0, 3);
+    if (all) return shared.slice(0, 4);
     return [
         ...shared,
         join(siteDirectory(siteId), "tenant.ts"),

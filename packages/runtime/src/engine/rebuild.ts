@@ -1,0 +1,228 @@
+/**
+ * Shared headless read-model rebuild and schema reconciliation engine.
+ *
+ * Used identically by the browser OPFS runtime (`event/rebuild.ts`) and local
+ * Node runtimes (`@hearthlog/mcp`). Zero browser globals.
+ */
+
+import { sql, type Transaction } from 'kysely';
+import { currentProjections, moduleTables, staleModules } from '../db/module-projections.js';
+import { migrateCoreSchema, recreateModuleProjectionTablesFor } from '../db/schema.js';
+import { SCHEMA_VERSION } from '../db/schema-version.js';
+import type { Database } from '../db/types.js';
+import { materializeDynamicEntities } from '../event/dynamic-materializer.js';
+import { buildBulkProjectionSQL, type EntityProjectionConfig } from '../event/projection-builder.js';
+import { reconcileRestoredEvents } from '../history/legacy-replay.js';
+import type { MaterializerDeps, MaterializerScope } from './types.js';
+import { rebuildVersionCacheWith } from './versions.js';
+
+const SCHEMA_VERSION_KEY = 'schema-version';
+const PROJECTED_TABLES_KEY = 'projected-tables';
+
+export function projectionFingerprintFor(
+    approvedTables: ReadonlySet<string>,
+    enabledFeatures: ReadonlySet<string>,
+    dynamicEntities: boolean,
+): string {
+    return JSON.stringify({
+        schema: SCHEMA_VERSION,
+        tables: [...approvedTables].sort(),
+        projections: currentProjections(enabledFeatures),
+        dynamicEntities,
+    });
+}
+
+function fingerprintKey(scope: MaterializerScope): string {
+    return `projection-fingerprint:${scope.tenantId}:${scope.logId}`;
+}
+
+export async function markProjectionsCurrentWith(
+    deps: Pick<MaterializerDeps, 'kv' | 'approvedTables' | 'enabledFeatures' | 'dynamicEntities'>,
+    scope: MaterializerScope,
+): Promise<void> {
+    await deps.kv.set(
+        fingerprintKey(scope),
+        projectionFingerprintFor(deps.approvedTables, deps.enabledFeatures, deps.dynamicEntities),
+    );
+}
+
+export async function forgetProjectionsWith(
+    deps: Pick<MaterializerDeps, 'kv'>,
+    scope: MaterializerScope,
+): Promise<void> {
+    await deps.kv.del(fingerprintKey(scope));
+}
+
+export async function projectionsCurrentWith(
+    deps: Pick<MaterializerDeps, 'db' | 'kv' | 'approvedTables' | 'enabledFeatures' | 'dynamicEntities'>,
+    scope: MaterializerScope,
+): Promise<boolean> {
+    const expected = projectionFingerprintFor(deps.approvedTables, deps.enabledFeatures, deps.dynamicEntities);
+    if (await deps.kv.get<string>(fingerprintKey(scope)) !== expected) return false;
+    const progress = await deps.db
+        .selectFrom('log_sync_state')
+        .select(['downloaded_head_version', 'projected_head_version'])
+        .where('tenant_id', '=', scope.tenantId)
+        .where('log_id', '=', scope.logId)
+        .executeTakeFirst();
+    return (progress?.projected_head_version ?? 0) === (progress?.downloaded_head_version ?? 0);
+}
+
+async function rebuildDynamicDefinitionsInTx(
+    tx: Transaction<Database>,
+    scope: MaterializerScope,
+    dynamicEntities: boolean,
+    includePendingDdl = false,
+): Promise<EntityProjectionConfig[]> {
+    if (!dynamicEntities) {
+        await tx
+            .deleteFrom('entity_type_definitions')
+            .where('tenant_id', '=', scope.tenantId)
+            .where('log_id', '=', scope.logId)
+            .execute();
+        return [];
+    }
+
+    const stagedTable = '__stor_live_effective_events';
+    try {
+        await tx
+            .deleteFrom('entity_type_definitions')
+            .where('tenant_id', '=', scope.tenantId)
+            .where('log_id', '=', scope.logId)
+            .execute();
+        await sql.raw(`DROP TABLE IF EXISTS temp."${stagedTable}"`).execute(tx);
+        await sql`
+            CREATE TEMP TABLE ${sql.raw(`"${stagedTable}"`)} AS
+            SELECT * FROM main.projection_events
+            WHERE tenant_id = ${scope.tenantId}
+              AND log_id = ${scope.logId}
+              AND (projection_state = 'effective' OR (${includePendingDdl ? 1 : 0} = 1 AND projection_state = 'pending_ddl'))
+              AND is_tombstoned = 0
+        `.execute(tx);
+        const result = await materializeDynamicEntities({
+            database: tx,
+            schema: 'main',
+            sourceSchema: 'temp',
+            sourceTable: stagedTable,
+            scope,
+            registerLive: false,
+        });
+        return result.activeProjectionConfigs;
+    } finally {
+        await sql.raw(`DROP TABLE IF EXISTS temp."${stagedTable}"`).execute(tx);
+    }
+}
+
+/** Rebuild all static and dynamic projections inside the caller's transaction. */
+export async function rebuildProjectionStateInTx(
+    tx: Transaction<Database>,
+    scope: MaterializerScope,
+    deps: Pick<MaterializerDeps, 'registry' | 'dynamicEntities' | 'log'>,
+    includePendingDdl = false,
+): Promise<void> {
+    const staticConfigs = deps.registry.staticConfigs();
+    const previousTables = deps.registry.allTables();
+    await reconcileRestoredEvents(tx, scope, includePendingDdl);
+    const dynamicConfigs = await rebuildDynamicDefinitionsInTx(tx, scope, deps.dynamicEntities, includePendingDdl);
+    const configs = [...staticConfigs, ...dynamicConfigs];
+    deps.log?.info?.('[Event] Clearing existing read model tables for active log');
+
+    for (const table of new Set([...previousTables, ...configs.map((config) => config.tableName)])) {
+        await tx
+            .deleteFrom(table as keyof Database)
+            .where('tenant_id', '=', scope.tenantId)
+            .where('log_id', '=', scope.logId)
+            .execute();
+    }
+    await tx
+        .deleteFrom('entity_versions')
+        .where('tenant_id', '=', scope.tenantId)
+        .where('log_id', '=', scope.logId)
+        .execute();
+    deps.log?.info?.('[Event] Read model tables cleared for scope');
+
+    for (const config of configs) {
+        await buildBulkProjectionSQL(config, scope).execute(tx);
+    }
+}
+
+export async function rebuildReadModelWith(
+    deps: MaterializerDeps,
+    scope: MaterializerScope,
+    options: { includePendingDdl?: boolean } = {},
+): Promise<void> {
+    deps.log?.info?.('[Event] Starting read model rebuild');
+    await deps.db.transaction().execute((tx) => rebuildProjectionStateInTx(tx, scope, deps, options.includePendingDdl));
+    await deps.registry.loadDynamic(scope);
+
+    deps.log?.info?.('[Event] Rebuilding entity version cache');
+    if (deps.rebuildVersionCache) {
+        await deps.rebuildVersionCache(scope);
+    } else {
+        await rebuildVersionCacheWith(deps.db, scope);
+    }
+
+    await markProjectionsCurrentWith(deps, scope);
+    deps.onChange?.({ kind: 'rebuild', scope });
+    deps.log?.info?.('[Event] Read model rebuild completed successfully');
+}
+
+export async function rebuildIfSchemaChangedWith(
+    deps: MaterializerDeps,
+    scope: MaterializerScope,
+): Promise<boolean> {
+    if (deps.ensureSchema) {
+        await deps.ensureSchema(scope);
+    } else {
+        await deps.withSchemaLock(() => migrateCoreSchema(scope, deps.db, deps.approvedTables));
+    }
+
+    await deps.registry.loadDynamic(scope);
+
+    return deps.withSchemaLock(async () => {
+        const storedVersion = await deps.kv.get<number>(SCHEMA_VERSION_KEY);
+        const projectedTables = [...deps.approvedTables].sort();
+        const storedTables = await deps.kv.get<string[]>(PROJECTED_TABLES_KEY);
+        const tablesUnchanged = JSON.stringify(storedTables) === JSON.stringify(projectedTables);
+
+        const projections = currentProjections(deps.enabledFeatures);
+        const storedProjections = await deps.db
+            .selectFrom('module_migrations')
+            .select(['module_id', 'projection_version'])
+            .execute();
+        const stale = staleModules(storedProjections, projections);
+
+        if (storedVersion === SCHEMA_VERSION && tablesUnchanged && stale.length === 0) {
+            deps.log?.info?.('[Event] Schema version unchanged, skipping rebuild');
+            return false;
+        }
+
+        deps.log?.info?.(
+            `[Event] Schema version (${storedVersion} → ${SCHEMA_VERSION}), projected tables, or module projections (${stale.join(', ') || 'none'}) changed, rebuilding...`,
+        );
+        if (stale.length > 0) {
+            const tables = moduleTables(stale);
+            if (deps.recreateModuleTables) {
+                await deps.recreateModuleTables(tables);
+            } else {
+                await recreateModuleProjectionTablesFor(deps.db, tables, deps.approvedTables);
+            }
+        }
+        await rebuildReadModelWith(deps, scope);
+        await deps.kv.set(SCHEMA_VERSION_KEY, SCHEMA_VERSION);
+        await deps.kv.set(PROJECTED_TABLES_KEY, projectedTables);
+        for (const { module, version } of projections) {
+            await deps.db
+                .insertInto('module_migrations')
+                .values({ module_id: module, projection_version: version, applied_at: new Date().toISOString() })
+                .onConflict((conflict) =>
+                    conflict.column('module_id').doUpdateSet({
+                        projection_version: version,
+                        applied_at: new Date().toISOString(),
+                    }),
+                )
+                .execute();
+        }
+        return true;
+    });
+}

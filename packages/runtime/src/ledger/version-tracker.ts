@@ -1,4 +1,4 @@
-import { rebuildCheckpointVersions } from '../history/baseline.js';
+import { rebuildCheckpointVersions, writeEntityVersions } from '../engine/versions.js';
 /**
  * Entity Version Tracker
  * 
@@ -6,31 +6,11 @@ import { rebuildCheckpointVersions } from '../history/baseline.js';
  * Maintains a cache of current entity versions for fast lookups during event appends.
  */
 
-import { sql, type Kysely, type Transaction } from 'kysely';
+import type { Kysely } from 'kysely';
 import { requireActiveContext, type Database } from '../db/index.js';
 import type { StoredEvent } from './types.js';
 
-/**
- * Record accepted entity versions in one statement, in the caller's transaction. SQLite resolves repeated entities
- * and older notifications monotonically.
- */
-export async function writeEntityVersions(
-  executor: Kysely<Database> | Transaction<Database>,
-  scope: { tenantId: string; logId: string },
-  events: readonly StoredEvent[],
-  now = Date.now(),
-): Promise<void> {
-  if (events.length === 0) return;
-  const rows = JSON.stringify(events.map(event => [event.entityId, event.entityVersion, event.version]));
-  await sql`
-    INSERT INTO entity_versions (tenant_id, log_id, entity_id, current_version, log_version, updated_at)
-    SELECT ${scope.tenantId}, ${scope.logId}, value ->> 0, value ->> 1, value ->> 2, ${now} FROM json_each(${rows}) WHERE true
-    ON CONFLICT (tenant_id, log_id, entity_id) DO UPDATE SET
-      current_version = max(current_version, excluded.current_version),
-      log_version = max(log_version, excluded.log_version),
-      updated_at = excluded.updated_at
-  `.execute(executor);
-}
+export { writeEntityVersions };
 
 /**
  * Tracks entity versions in the local SQLite database

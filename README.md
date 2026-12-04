@@ -68,6 +68,7 @@ publishes ICS feeds.
 | `@hearthlog/ledger` | The Ledger Worker: an Elysia app on SQLite Durable Objects, with its backup scripts |
 | `@hearthlog/tooling` | The `hearthlog` CLI: build, init, module locks, checks, and deployment |
 | `@hearthlog/native` | Optional Mac and iOS shells that open a deployed site (`hearthlog apple:mac`, `apple:ios`) |
+| `@hearthlog/mcp` | Optional local MCP server (`hearthlog mcp`) sharing the SQLite materialization engine on `node:sqlite`, syncing via `cloudflared` Cloudflare Access / Google OAuth, and exposing scoped read-only SQL, history, and module MCP tools over `stdio` |
 | `@hearthlog/czech` | Czech public holidays, working-time rules, and the flat-rate tax estimate |
 
 ## Starting a site

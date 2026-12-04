@@ -8,32 +8,15 @@ import { db as readModelDB, requireActiveContext } from '../db/index.js';
 import type { AppEvent } from './types.js';
 import { withTimeout } from '../utils/async.js';
 import { tenant } from '@hearthlog/contracts/tenant/config';
-import { sql, type RawBuilder } from 'kysely';
+import type { RawBuilder } from 'kysely';
+import { isVisibleEventTypeFor, visibleEventConditionFor } from './visibility.js';
 
-/**
- * Tenant feature visibility as a SQL predicate, so raw event reads never
- * fetch rows they must discard. Mirrors `isVisibleEventType` exactly.
- */
 export function visibleEventCondition(): RawBuilder<boolean> {
-    const prefixes = [...tenant.approvedEntities.eventPrefixes];
-    const prefixCondition = prefixes.length
-        ? sql.join(
-            prefixes.map((prefix) => sql`type LIKE ${`${prefix}%`}`),
-            sql` OR `,
-        )
-        : sql`0`;
-    const dynamicSuffix = tenant.dynamicEntities
-        ? sql`(type LIKE '%_ADDED' OR type LIKE '%_UPDATED' OR type LIKE '%_REMOVED')`
-        : sql`0`;
-    return sql<boolean>`(
-        CASE
-            WHEN type IN ('EVENT_TOMBSTONED', 'WORKSPACE_RESTORED', 'EVENTS_EXCISED') THEN 1
-            WHEN type LIKE 'ENTITY_TYPE_%' THEN ${tenant.dynamicEntities ? 1 : 0}
-            WHEN ${prefixCondition} THEN 1
-            WHEN ${dynamicSuffix} THEN 1
-            ELSE 0
-        END = 1
-    )`;
+    return visibleEventConditionFor(tenant.approvedEntities.eventPrefixes, Boolean(tenant.dynamicEntities));
+}
+
+export function isVisibleEventType(type: string): boolean {
+    return isVisibleEventTypeFor(type, tenant.approvedEntities.eventPrefixes, Boolean(tenant.dynamicEntities));
 }
 
 function parseEventPayload(payload: string): AppEvent['payload'] {
@@ -99,22 +82,6 @@ export async function getEvents(): Promise<AppEvent[]> {
         `[Event] getEvents returning ${localEvents.length} local-only events`
     );
     return localEvents;
-}
-
-/**
- * Keep operational event views within the tenant's feature contract. Raw
- * events remain locally stored for sync/recovery, but disabled feature events
- * must not become a backdoor into another tenant artifact's data model.
- */
-export function isVisibleEventType(type: string): boolean {
-    if (type === 'EVENT_TOMBSTONED' || type === 'WORKSPACE_RESTORED' || type === 'EVENTS_EXCISED') return true;
-    if (type.startsWith('ENTITY_TYPE_')) return tenant.dynamicEntities;
-    if ([...tenant.approvedEntities.eventPrefixes].some((prefix) => type.startsWith(prefix))) {
-        return true;
-    }
-    // Dynamic entity events are runtime-defined and are only valid for sites
-    // that expose the dynamic entity capability.
-    return tenant.dynamicEntities && /_(ADDED|UPDATED|REMOVED)$/.test(type);
 }
 
 /**

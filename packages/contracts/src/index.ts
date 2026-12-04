@@ -150,6 +150,8 @@ export interface ModuleManifest {
      * `swiftTypes` is where `hearthlog apple:types` writes the Swift for them.
      */
     native?: { contract: string; api: string; swiftTypes?: string };
+    /** Optional Node-only MCP tool module (`./src/mcp/<name>.ts`), loaded by `@hearthlog/mcp`. */
+    mcp?: string;
     /** A stylesheet (`./src/styles.css`) with the module's recipes; the host imports it after the shell's, only for tenants that enable the module. */
     styles?: string;
     /** Browser databases the module keeps files in, listed in the storage statistics. */
@@ -485,7 +487,7 @@ function entry(label: string, value: unknown): string {
 
 /** Validate one manifest; returns it typed. Throws ManifestError on the first problem. */
 export function validateManifest(value: unknown, source = 'hearthlog.module.json'): ModuleManifest {
-    const manifest = keys(source, value, ['$schema', 'manifestVersion', 'id', 'package', 'version', 'compatibility', 'features', 'routes', 'layouts', 'calendarIcons', 'section', 'redirects', 'data', 'projectionVersion', 'startup', 'attention', 'native', 'styles', 'localStores', 'aiCapabilities', 'integrationKinds', 'server', 'publicWorker', 'refreshKeys']);
+    const manifest = keys(source, value, ['$schema', 'manifestVersion', 'id', 'package', 'version', 'compatibility', 'features', 'routes', 'layouts', 'calendarIcons', 'section', 'redirects', 'data', 'projectionVersion', 'startup', 'attention', 'native', 'mcp', 'styles', 'localStores', 'aiCapabilities', 'integrationKinds', 'server', 'publicWorker', 'refreshKeys']);
     if (manifest.manifestVersion !== 1) fail(source, 'manifestVersion must be 1');
     const id = text(`${source} id`, manifest.id, MODULE_ID);
     text(`${source} package`, manifest.package, /^@[a-z0-9-]+\/[a-z0-9-]+$/);
@@ -587,6 +589,9 @@ export function validateManifest(value: unknown, source = 'hearthlog.module.json
         if (native.swiftTypes !== undefined && text(`${id} native.swiftTypes`, native.swiftTypes, /^\.\/[A-Za-z0-9_./-]+\.swift$/).split('/').includes('..')) {
             fail(id, 'native.swiftTypes must stay inside the module');
         }
+    }
+    if (manifest.mcp !== undefined && !/^\.\/src\/mcp\/[a-z0-9-]+\.ts$/.test(entry(`${id} mcp`, manifest.mcp))) {
+        fail(id, 'mcp must be a file in src/mcp/');
     }
     if (manifest.styles !== undefined) text(`${id} styles`, manifest.styles, /^\.\/src\/[a-z0-9-]+\.css$/);
     for (const [index, raw] of ((manifest.localStores ?? []) as unknown[]).entries()) {

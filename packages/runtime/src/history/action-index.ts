@@ -10,7 +10,7 @@
 import { sql, type QueryResult, type RawBuilder } from 'kysely';
 import { ENTITY_DEFINITIONS, getEventPrefix } from '@hearthlog/contracts/event/entity-definitions';
 import { FEATURES } from '@hearthlog/contracts/features/registry';
-import { visibleEventCondition } from '../event/queries.js';
+import { visibleEventConditionFor, type EventVisibility } from '../event/visibility.js';
 import { completeActionBoundary } from './action-boundary.js';
 import { HISTORY_INDEX_FORMAT } from '../db/history-index-schema.js';
 
@@ -72,8 +72,16 @@ function membersOf(scope: HistoryScope, keys: string): RawBuilder<unknown> {
 }
 
 /** Recompute the given actions' rows. Keys that no longer name an action simply produce no row. */
-async function materialize(run: SqlRunner, scope: HistoryScope, keys: readonly string[]): Promise<void> {
+async function materialize(
+    run: SqlRunner,
+    scope: HistoryScope,
+    keys: readonly string[],
+    visibility?: EventVisibility,
+): Promise<void> {
     if (keys.length === 0) return;
+    const visiblePredicate = visibility
+        ? visibleEventConditionFor(visibility.eventPrefixes, visibility.dynamicEntities)
+        : (await import('../event/queries.js')).visibleEventCondition();
     const json = JSON.stringify(keys);
     await run(sql`
         WITH metadata(prefix, feature, entity_label, plural_label) AS (VALUES ${historyMetadata}),
@@ -82,7 +90,7 @@ async function materialize(run: SqlRunner, scope: HistoryScope, keys: readonly s
         members AS (${membersOf(scope, json)}),
         enriched AS (
             SELECT raw_events.*, metadata.feature, metadata.entity_label, metadata.plural_label,
-                CASE WHEN ${visibleEventCondition()} THEN 1 ELSE 0 END AS visible,
+                CASE WHEN ${visiblePredicate} THEN 1 ELSE 0 END AS visible,
                 CASE WHEN raw_events.log_version IS NOT NULL AND raw_events.projection_state IN ('effective', 'restored_out')
                     AND ${completeActionBoundary} THEN 1 ELSE 0 END AS complete,
                 ${historyEventLabel} AS record_label,
@@ -188,7 +196,12 @@ const DEFER_ABOVE_EVENTS = 200;
  * only dropped and the log is marked incomplete: the next history read builds what is missing in one pass, which is
  * far cheaper than indexing page by page.
  */
-export async function indexActions(run: SqlRunner, scope: HistoryScope, eventIds: readonly string[]): Promise<void> {
+export async function indexActions(
+    run: SqlRunner,
+    scope: HistoryScope,
+    eventIds: readonly string[],
+    visibility?: EventVisibility,
+): Promise<void> {
     if (eventIds.length === 0) return;
     const ids = JSON.stringify([...new Set(eventIds)]);
     const { rows } = await run(sql<{ key: string }>`
@@ -200,7 +213,7 @@ export async function indexActions(run: SqlRunner, scope: HistoryScope, eventIds
     const { rows: [state] } = await run(sql<{ built: number; format: number }>`SELECT built, format FROM history_index_state
         WHERE tenant_id = ${scope.tenantId} AND log_id = ${scope.logId}`);
     if (state?.built === 1 && state.format === HISTORY_INDEX_FORMAT && eventIds.length <= DEFER_ABOVE_EVENTS) {
-        await materialize(run, scope, keys);
+        await materialize(run, scope, keys, visibility);
         const { rows: [lowest] } = await run(sql<{ position: number | null }>`SELECT MIN(position) AS position FROM history_actions
             WHERE tenant_id = ${scope.tenantId} AND log_id = ${scope.logId} AND pending = 0
               AND group_id IN (SELECT value FROM json_each(${JSON.stringify(keys)}))`);
@@ -228,12 +241,13 @@ export async function indexIngestedActions(
     run: SqlRunner,
     scope: HistoryScope,
     events: ReadonlyArray<{ id: string; type: string }>,
+    visibility?: EventVisibility,
 ): Promise<void> {
     if (events.some((event) => HISTORY_REWRITING_TYPES.includes(event.type))) {
         await markHistoryIndexStale(run, scope);
         return;
     }
-    await indexActions(run, scope, events.map((event) => event.id));
+    await indexActions(run, scope, events.map((event) => event.id), visibility);
 }
 
 /** Small enough that one chunk never holds the database worker for long. */
