@@ -11,13 +11,13 @@ import type { AiJsonSchema, AiModelTier, AiSafetyMode, AiTaskUsage } from '@hear
  * local AI Studio keys.
  */
 
-export const DEFAULT_FLASH_MODEL = 'gemini-3.8-flash';
-export const DEFAULT_PRO_MODEL = 'gemini-3.8-pro';
+export const DEFAULT_FLASH_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_PRO_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_LOCATION = 'global';
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const OAUTH_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 const DEFAULT_TIMEOUT_MS = 45_000;
-const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 
 const CONFIGURABLE_HARM_CATEGORIES = [
     'HARM_CATEGORY_HATE_SPEECH',
