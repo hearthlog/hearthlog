@@ -12,7 +12,7 @@ INVOICE_EXTRACTION_API_KEY=replace-with-a-vertex-express-mode-api-key
 INVOICE_EXTRACTION_SERVICE_ACCOUNT=replace-with-a-service-account-json
 
 # Vertex AI extraction model and region. Both are optional: empty uses the Worker's defaults
-# (gemini-3.8-flash, global). Set them as Worker variables or secrets to override.
+# (gemini-4-hydrogen, global). Set them as Worker variables or secrets to override.
 INVOICE_EXTRACTION_MODEL=
 INVOICE_EXTRACTION_LOCATION=
 
