@@ -77,3 +77,30 @@ test('an optional module secret is set when supplied and skipped when not', asyn
     assert.deepEqual(moduleSecretsFromEnvironment('alpha', declarations, { MEDIA_KEY: 'm', BANK_KEY_ALPHA: 'b' }), { BANK_KEY: 'b', MEDIA_KEY: 'm' });
     assert.throws(() => moduleSecretsFromEnvironment('alpha', declarations, { BANK_KEY: 'b' }), /supply MEDIA_KEY_ALPHA/);
 });
+
+test('Gemini platform secrets prefer site-scoped GEMINI_* values and fall back to VERTEX_* and INVOICE_EXTRACTION_*', async () => {
+    const { geminiSecretsFromEnvironment } = await import('./ensure-tenant.js');
+    assert.deepEqual(geminiSecretsFromEnvironment('alpha', {}), {});
+    assert.deepEqual(
+        geminiSecretsFromEnvironment('alpha', {
+            GEMINI_API_KEY: 'shared',
+            GEMINI_API_KEY_ALPHA: 'site-specific',
+            VERTEX_API_KEY: 'vertex-key',
+        }),
+        { GEMINI_API_KEY: 'site-specific' },
+    );
+    assert.deepEqual(
+        geminiSecretsFromEnvironment('alpha', {
+            VERTEX_API_KEY: 'vertex-key',
+            VERTEX_SERVICE_ACCOUNT: '{"project_id":"p"}',
+        }),
+        { GEMINI_API_KEY: 'vertex-key', GEMINI_SERVICE_ACCOUNT: '{"project_id":"p"}' },
+    );
+    assert.deepEqual(
+        geminiSecretsFromEnvironment('alpha', {
+            INVOICE_EXTRACTION_API_KEY: 'legacy-key',
+            INVOICE_EXTRACTION_SERVICE_ACCOUNT: '{"project_id":"legacy"}',
+        }),
+        { GEMINI_API_KEY: 'legacy-key', GEMINI_SERVICE_ACCOUNT: '{"project_id":"legacy"}' },
+    );
+});

@@ -10,6 +10,7 @@ import {
 } from "./access-auth";
 import type { ServerModule } from '@hearthlog/contracts';
 import { handleAiDecisionsRequest } from "./ai-decisions";
+import { handleAiTasksRequest, isAiTaskOrStatusPath } from "./ai-tasks";
 import { fencedWrite, readFence } from './fence';
 import { handleForkPreparation } from './log-forks';
 import { handleIntegrationRequest, isIntegrationRequest } from './integrations';
@@ -91,6 +92,9 @@ export function createGateway(modules: ReadonlyArray<ServerModule<Env>>) {
                 }
             }
             if (url.pathname === AI_PREFIX || url.pathname.startsWith(`${AI_PREFIX}/`)) {
+                if (isAiTaskOrStatusPath(url.pathname)) {
+                    return handleAiTasksRequest(request, env, modules);
+                }
                 return handleAiDecisionsRequest(request, env, modules);
             }
             if (

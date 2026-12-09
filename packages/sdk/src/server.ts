@@ -15,11 +15,37 @@ export {
 export { isUuid, LedgerScopeError, verifyLogAppId, type LedgerScopeEnv } from '@hearthlog/cloudflare/ledger-scope.js';
 export { readBodyCapped } from '@hearthlog/cloudflare/request-body.js';
 export { readLedgerCheckpoint } from '@hearthlog/cloudflare/checkpoint-reader.js';
+export {
+    buildSafetySettings,
+    DEFAULT_FLASH_MODEL,
+    DEFAULT_LOCATION,
+    DEFAULT_PRO_MODEL,
+    geminiConfigFromEnv,
+    geminiEndpoint,
+    GeminiError,
+    generateStructuredJson,
+    resolveGeminiModel,
+    type GeminiCallOptions,
+    type GeminiConfig,
+    type GeminiContentPart,
+    type GeminiEnv,
+    type GeminiErrorCode,
+    type GeminiJsonOutput,
+    type GeminiJsonRequest,
+    type GeminiServiceAccount,
+} from '@hearthlog/cloudflare/ai/gemini.js';
+export {
+    aiInput,
+    AiOutputError,
+    AiRequestError,
+    GATEWAY_CRONS,
+    MAX_INBOUND_EMAIL_BYTES,
+} from '@hearthlog/contracts';
 export type {
+    AiCapabilityDefinition, AiDecisionOption, AiTaskDefinition, AiTaskPromptSpec,
     DevServerContext, DevServerModule, EmailHandler, EmailRequest, FileContributor, ForkFile, ForkHistoryEvent, InboundEmail, IntegrationHandler,
     IntegrationRequest, ServerIntegration, ServerJobContext, ServerModule, ServiceAppend, ServiceEvent,
 } from '@hearthlog/contracts';
-export { GATEWAY_CRONS, MAX_INBOUND_EMAIL_BYTES } from '@hearthlog/contracts';
 export { serverIntegrationsFor } from '@hearthlog/cloudflare/integrations/server.js';
 export { deterministicUuid } from '@hearthlog/contracts/integrations/ids';
 export { IntegrationRequestError } from '@hearthlog/contracts/integrations/service';

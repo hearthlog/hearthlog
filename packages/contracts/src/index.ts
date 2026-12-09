@@ -296,6 +296,8 @@ export interface ServerModule<TEnv = unknown> {
     hourly?(env: TEnv, context: ServerJobContext): Promise<unknown>;
     /** AI decision capabilities the manifest declares (`aiCapabilities`), by id. */
     ai?: Record<string, AiCapabilityDefinition>;
+    /** Structured generative AI tasks (Gemini JSON schema) the manifest declares (`aiCapabilities`), by id. */
+    aiTasks?: Record<string, AiTaskDefinition<any, any>>;
     /** Handlers for the integration kinds the manifest declares (`integrationKinds`), by kind. */
     integrations?: Record<string, IntegrationHandler<TEnv>>;
     /**
@@ -317,6 +319,9 @@ export interface AiDecisionOption {
 /** A request the browser sent that is not valid; the host answers 400 with this message. */
 export class AiRequestError extends Error {}
 
+/** Model output failed the module's schema or grounding check; the host answers 502. */
+export class AiOutputError extends Error {}
+
 /** What the host needs from a module to run one AI decision capability. The browser sends data; the module builds the question and owns the options. */
 export interface AiCapabilityDefinition {
     /** The options the model may pick from; code owns them, so a model can never invent one. */
@@ -325,6 +330,37 @@ export interface AiCapabilityDefinition {
     parseItem(value: unknown): { id: string };
     /** The question for one parsed item. */
     question(item: { id: string }): { state: string; instructions: string };
+}
+
+/** Prompt + schema specification returned by an `AiTaskDefinition` for structured Gemini generation. */
+export interface AiTaskPromptSpec {
+    systemInstruction: string;
+    prompt: string;
+    responseSchema: Record<string, unknown>;
+    temperature?: number;
+    maxOutputTokens?: number;
+}
+
+/**
+ * What the host needs from a module to run one structured Gemini task.
+ * The browser sends domain data only; server code owns the prompt, JSON schema,
+ * safety profile, and output grounding validation.
+ */
+export interface AiTaskDefinition<TInput = unknown, TOutput = unknown> {
+    /** Model tier (`flash` default; `pro` for heavier reasoning). */
+    model?: 'flash' | 'pro';
+    /** Safety threshold profile (`default` keeps provider defaults; `relaxed` disables configurable filters). */
+    safety?: 'default' | 'relaxed';
+    /** Optional per-task request body byte cap (clamped to `MAX_AI_TASK_BODY_BYTES`). */
+    maxBodyBytes?: number;
+    /** Optional per-task model timeout in ms (clamped to `MAX_AI_TASK_TIMEOUT_MS`). */
+    timeoutMs?: number;
+    /** Validates the parsed JSON request body; throws `AiRequestError` on invalid input. */
+    parseInput(body: unknown): TInput;
+    /** Builds the system instruction, user prompt, and strict JSON `responseSchema`. */
+    buildPrompt(input: TInput): AiTaskPromptSpec;
+    /** Validates and normalizes the model's parsed JSON output against `input`; throws `AiOutputError` if unusable. */
+    parseOutput(raw: unknown, input: TInput): TOutput;
 }
 
 /** Field readers for `parseItem`: each throws `AiRequestError` with a fixed message. */

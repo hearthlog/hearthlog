@@ -719,7 +719,12 @@ export async function collectSecrets(
 	// The renderer's credential comes from the operator's environment; without one the renderer routes answer 503.
 	const rendererToken = process.env.INVOICE_RENDERER_TOKEN?.trim();
 	if (rendererToken) secrets.INVOICE_RENDERER_TOKEN = rendererToken;
-	Object.assign(secrets, extractionSecretsFromEnvironment(), moduleSecretsFromEnvironment(site.id, serverDeclarations(site.features ?? [])));
+	Object.assign(
+		secrets,
+		extractionSecretsFromEnvironment(),
+		geminiSecretsFromEnvironment(site.id),
+		moduleSecretsFromEnvironment(site.id, serverDeclarations(site.features ?? [])),
+	);
 	return secrets;
 }
 
@@ -754,6 +759,33 @@ function extractionSecretsFromEnvironment(): Record<string, string> {
 	if (apiKey) secrets.INVOICE_EXTRACTION_API_KEY = apiKey;
 	if (serviceAccount)
 		secrets.INVOICE_EXTRACTION_SERVICE_ACCOUNT = serviceAccount;
+	return secrets;
+}
+
+/**
+ * Shared Vertex AI / Gemini credentials for platform AI tasks. Site-scoped
+ * variables take precedence, falling back to shared GEMINI_* or existing
+ * VERTEX_* / INVOICE_EXTRACTION_* variables. Absent credentials are non-fatal
+ * (the AI task route answers 503 and the UI hides itself).
+ */
+export function geminiSecretsFromEnvironment(
+	siteId: string,
+	environment: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+	const secrets: Record<string, string> = {};
+	const suffix = siteId.toUpperCase().replace(/-/g, '_');
+	const apiKey =
+		environment[`GEMINI_API_KEY_${suffix}`]?.trim()
+		|| environment.GEMINI_API_KEY?.trim()
+		|| environment.VERTEX_API_KEY?.trim()
+		|| environment.INVOICE_EXTRACTION_API_KEY?.trim();
+	const serviceAccount =
+		environment[`GEMINI_SERVICE_ACCOUNT_${suffix}`]?.trim()
+		|| environment.GEMINI_SERVICE_ACCOUNT?.trim()
+		|| environment.VERTEX_SERVICE_ACCOUNT?.trim()
+		|| environment.INVOICE_EXTRACTION_SERVICE_ACCOUNT?.trim();
+	if (apiKey) secrets.GEMINI_API_KEY = apiKey;
+	if (serviceAccount) secrets.GEMINI_SERVICE_ACCOUNT = serviceAccount;
 	return secrets;
 }
 
