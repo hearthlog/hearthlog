@@ -15,3 +15,13 @@ INVOICE_EXTRACTION_SERVICE_ACCOUNT=replace-with-a-service-account-json
 # (gemini-3.8-flash, global). Set them as Worker variables or secrets to override.
 INVOICE_EXTRACTION_MODEL=
 INVOICE_EXTRACTION_LOCATION=
+
+# Shared Gemini platform credentials for structured AI tasks (`/api/ai/v1/logs/:logId/tasks/:task`).
+# Reuses Vertex AI (express API key or service account JSON); falls back to INVOICE_EXTRACTION_* when unset.
+# Set GEMINI_PROVIDER=developer to target generativelanguage.googleapis.com with an AI Studio key.
+GEMINI_API_KEY=replace-with-a-vertex-or-gemini-api-key
+GEMINI_SERVICE_ACCOUNT=replace-with-a-service-account-json
+GEMINI_PROVIDER=
+GEMINI_FLASH_MODEL=
+GEMINI_PRO_MODEL=
+GEMINI_LOCATION=

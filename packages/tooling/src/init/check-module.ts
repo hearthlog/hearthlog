@@ -121,9 +121,18 @@ export function testConfig(directory: string, work: string): string {
     }
     const stub = join(work, "node_modules", "@hearthlog", "cloudflare", "src", "testing", "cloudflare-workers.ts");
     if (existsSync(stub)) alias.push({ find: "cloudflare:workers", replacement: stub });
+    const contracts = join(work, "node_modules", "@hearthlog", "contracts");
+    const extraAliases: string[] = [];
+    if (existsSync(join(contracts, "src", "index.ts"))) {
+        extraAliases.push(
+            `{ find: /^@hearthlog\\/contracts$/, replacement: ${JSON.stringify(join(contracts, "src", "index.ts"))} }`,
+            `{ find: /^@hearthlog\\/contracts\\/(?!package\\.json$)(.+)$/, replacement: ${JSON.stringify(`${join(contracts, "src")}/$1`)} }`,
+        );
+    }
     const options = JSON.stringify({ root: directory, resolve: { alias } }, null, 2).replace('"find": {}', '"find": /^\\$app\\/.*/');
+    const appendContracts = extraAliases.length ? `options.resolve.alias.push(${extraAliases.join(", ")});\n` : "";
     // The platform's `.svelte.ts` files use runes, which need the Svelte compiler.
-    return `import { svelte } from "@sveltejs/vite-plugin-svelte";\nconst options = ${options};\noptions.plugins = [svelte()];\noptions.test = { include: ["src/**/*.test.ts"], passWithNoTests: true, server: { deps: { inline: [/@hearthlog\\//] } } };\nexport default options;\n`;
+    return `import { svelte } from "@sveltejs/vite-plugin-svelte";\nconst options = ${options};\n${appendContracts}options.plugins = [svelte()];\noptions.test = { include: ["src/**/*.test.ts"], passWithNoTests: true, server: { deps: { inline: [/@hearthlog\\//] } } };\nexport default options;\n`;
 }
 
 /** Links the site's generated package where the platform packages, installed under the module, look for it; returns the link. */
