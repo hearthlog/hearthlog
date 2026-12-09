@@ -3,12 +3,18 @@
 // Runtime types generated with workerd@1.20260926.1 2026-07-21 assets_navigation_has_no_effect
 interface __BaseEnv_Env {
 	CALENDAR_FEEDS: R2Bucket;
+	GALLERY_FILES: R2Bucket;
+	GALLERY_PUBLIC: R2Bucket;
+	INVOICE_PDFS: R2Bucket;
 	INTEGRATIONS_LIMITER: RateLimit;
 	AI: Ai;
+	IMAGES: ImagesBinding;
 	ASSETS: Fetcher;
 	LEDGER_ADMIN_EMAIL: string;
 	STOR_AUTHORIZED_EMAILS: string;
 	STOR_ADMIN_ENABLED: string;
+	GALLERY_PUBLIC_ORIGIN: string;
+	INVOICE_RENDERER_ORIGIN: string;
 	AI_CAPABILITIES: string;
 	INTEGRATIONS: string;
 	SITE_ID: string;
