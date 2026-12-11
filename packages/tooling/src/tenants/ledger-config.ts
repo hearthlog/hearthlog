@@ -4,8 +4,8 @@
  * and are never renamed.
  */
 
-import type { InfrastructureDefinition } from "./tenant-config.js";
-import { WRANGLER_BASE } from "./wrangler-base.js";
+import { workersDevEnabled, type InfrastructureDefinition } from "./tenant-config.js";
+import { WRANGLER_BASE, workerRouting } from "./wrangler-base.js";
 
 export const LEDGER_BASE = {
     main: "./index.ts",
@@ -40,9 +40,12 @@ export const LEDGER_BASE = {
     },
 } as const;
 
-/** The Ledger Worker of a stack: its name from the infrastructure, and the account when the site pins one. */
+/**
+ * The Ledger Worker of a stack: its name from the infrastructure, the account when the site pins one, and its custom
+ * domain when the stack has one (without one it keeps Wrangler's default workers.dev address).
+ */
 export function buildLedgerConfig(
-    infrastructure: Pick<InfrastructureDefinition, "ledgerWorker">,
+    infrastructure: Pick<InfrastructureDefinition, "ledgerWorker" | "domains">,
     accountId?: string,
 ): Record<string, unknown> {
     return {
@@ -50,6 +53,7 @@ export function buildLedgerConfig(
         main: LEDGER_BASE.main,
         compatibility_date: WRANGLER_BASE.compatibility_date,
         compatibility_flags: LEDGER_BASE.compatibility_flags,
+        ...(infrastructure.domains ? workerRouting(infrastructure.domains.ledger, workersDevEnabled(infrastructure)) : {}),
         preview_urls: LEDGER_BASE.preview_urls,
         durable_objects: LEDGER_BASE.durable_objects,
         exports: LEDGER_BASE.exports,

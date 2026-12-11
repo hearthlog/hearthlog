@@ -22,6 +22,11 @@ export interface AccessSiteInput {
     authorizedEmails: readonly string[];
     /** Ids of the site's service integrations; any makes it need the integrations application. */
     integrations?: readonly string[];
+    /**
+     * Origins the site was served on before (its workers.dev address once it has a custom domain). An application
+     * found only there is moved to `hostname`, keeping its audience, instead of a second one being created.
+     */
+    previousHostnames?: readonly string[];
 }
 
 export interface ExistingAccessApp {
@@ -55,6 +60,15 @@ export type AccessAction =
           name: string;
       }
     | { kind: "create-app"; siteId: string; hostname: string; name: string }
+    | {
+          /** The application protects a previous hostname only: point it at the current one. */
+          kind: "move-app";
+          siteId: string;
+          appId: string;
+          name: string;
+          from: string;
+          to: string;
+      }
     | {
           kind: "reconcile-policy";
           siteId: string;
@@ -158,7 +172,9 @@ function normalizeEmailList(emails: readonly string[]): string[] {
  * worker secret). The app's pure-email Allow policies are reconciled to
  * exactly `authorizedEmails`: a removed email drops out (the policy is
  * rewritten and redundant policies deleted), an added email appears, and a
- * satisfied set produces no policy action at all.
+ * satisfied set produces no policy action at all. An application found only on
+ * one of the site's previous hostnames is reported as `move-app` before it is
+ * adopted.
  */
 export function planAccessApps(
     sites: readonly AccessSiteInput[],
@@ -169,12 +185,22 @@ export function planAccessApps(
 
     for (const site of sites) {
         const hostname = bareHost(site.hostname);
-        const candidates = existingApps.filter(
-            (app) => app.domain.trim().toLowerCase() === hostname,
-        );
-        const app =
-            candidates.find((candidate) => candidate.name === site.title) ??
-            candidates[0];
+        const onHost = (host: string) => {
+            const candidates = existingApps.filter((app) => app.domain.trim().toLowerCase() === host);
+            return candidates.find((candidate) => candidate.name === site.title) ?? candidates[0];
+        };
+        let app = onHost(hostname);
+        if (!app) {
+            for (const previous of site.previousHostnames ?? []) {
+                const from = bareHost(previous);
+                if (from === hostname) continue;
+                app = onHost(from);
+                if (app) {
+                    actions.push({ kind: "move-app", siteId: site.id, appId: app.id, name: app.name, from, to: hostname });
+                    break;
+                }
+            }
+        }
 
         if (!app) {
             actions.push({
@@ -251,7 +277,9 @@ export function integrationsAppDomain(hostname: string): string {
 
 export type IntegrationsAccessAction =
     | { kind: "create-integrations-app"; siteId: string; hostname: string; domain: string; name: string }
-    | { kind: "adopt-integrations-app"; siteId: string; appId: string; aud: string };
+    | { kind: "adopt-integrations-app"; siteId: string; appId: string; aud: string }
+    /** Found on a previous hostname only: point it at the current one, keeping its audience. */
+    | { kind: "move-integrations-app"; siteId: string; appId: string; aud: string; name: string; from: string; to: string };
 
 /**
  * Plan the path-scoped application for service ingest. It is separate from the
@@ -267,6 +295,14 @@ export function planIntegrationsApp(
     const domain = integrationsAppDomain(site.hostname);
     const app = existingApps.find((candidate) => candidate.domain.trim().toLowerCase() === domain);
     if (app) return { kind: "adopt-integrations-app", siteId: site.id, appId: app.id, aud: app.aud };
+    for (const previous of site.previousHostnames ?? []) {
+        const from = bareHost(previous);
+        if (from === bareHost(site.hostname)) continue;
+        const old = existingApps.find((candidate) => candidate.domain.trim().toLowerCase() === integrationsAppDomain(previous));
+        if (old) {
+            return { kind: "move-integrations-app", siteId: site.id, appId: old.id, aud: old.aud, name: old.name, from, to: bareHost(site.hostname) };
+        }
+    }
     return {
         kind: "create-integrations-app",
         siteId: site.id,
@@ -640,6 +676,20 @@ export class CloudflareAccessClient {
         );
     }
 
+    /**
+     * Point an application at another hostname, keeping its id, audience, policies, and every other setting: the
+     * primary domain and every destination on `from` move to `to`; destinations on other hosts are kept. Returns the
+     * application as it now is.
+     */
+    async moveApp(appId: string, from: string, to: string): Promise<ExistingAccessApp> {
+        const accountId = await this.resolveAccountId();
+        const path = `/accounts/${accountId}/access/apps/${appId}`;
+        const current = await this.request<Record<string, unknown>>("GET", path);
+        const body = moveAppBody(current, from, to);
+        const updated = await this.request<{ id: string; name: string; domain: string; aud: string }>("PUT", path, body);
+        return { id: updated.id ?? appId, name: updated.name ?? String(current.name), domain: updated.domain ?? String(body.domain), aud: updated.aud ?? String(current.aud) };
+    }
+
     /** Delete an application and the policies attached to it. */
     async deleteApp(appId: string): Promise<void> {
         const accountId = await this.resolveAccountId();
@@ -777,6 +827,37 @@ export class CloudflareAccessClient {
         );
     }
 
+}
+
+/**
+ * The update body that moves an application from one hostname to another: the GET response with its host-bound
+ * fields rewritten, response-only fields dropped, and policies referenced by id (never resubmitted inline).
+ */
+export function moveAppBody(current: Record<string, unknown>, from: string, to: string): Record<string, unknown> {
+    const source = bareHost(from);
+    const target = bareHost(to);
+    const rehost = (value: unknown): unknown => {
+        if (typeof value !== "string") return value;
+        const lower = value.trim().toLowerCase();
+        if (lower === source) return target;
+        if (lower.startsWith(`${source}/`)) return `${target}${value.trim().slice(source.length)}`;
+        return value;
+    };
+    const body: Record<string, unknown> = { ...current, domain: rehost(current.domain) };
+    if (Array.isArray(current.self_hosted_domains)) body.self_hosted_domains = current.self_hosted_domains.map(rehost);
+    if (Array.isArray(current.destinations)) {
+        body.destinations = current.destinations.map((destination: unknown) => {
+            if (!destination || typeof destination !== "object") return destination;
+            const entry = destination as Record<string, unknown>;
+            return "uri" in entry ? { ...entry, uri: rehost(entry.uri) } : entry;
+        });
+    }
+    for (const key of ["id", "uid", "aud", "created_at", "updated_at"]) delete body[key];
+    if (Array.isArray(body.policies)) {
+        body.policies = body.policies.map((policy: string | { id: string; precedence?: number }) =>
+            typeof policy === "string" ? policy : { id: policy.id, ...(policy.precedence === undefined ? {} : { precedence: policy.precedence }) });
+    }
+    return body;
 }
 
 function parseRetryAfter(value: string | null): number {

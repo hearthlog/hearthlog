@@ -9,7 +9,8 @@
  *
  * Hostnames are the Cloudflare workers.dev defaults: a site's production
  * Worker is named after its id, so its URL is
- * `https://<id>.<infrastructure.workersDevDomain>`. An optional `hostname` override supports custom domains later.
+ * `https://<id>.<infrastructure.workersDevDomain>`. A site on its own stack can serve its Workers on custom domains
+ * instead (`deployment.json` `domains`), and an optional `hostname` names the site's origin directly.
  *
  * A site's directory `tenants/<id>/` holds its definition (`tenant.json`), optionally `deployment.json`, which
  * gives it its own stack, and `modules.lock.json`, which records the modules it ships. `tenants.json` may still
@@ -115,6 +116,11 @@ export interface InfrastructureDefinition {
     kalApiOrigin?: string;
     /** Administrator email configured on every site's Worker. */
     ledgerAdminEmail: string;
+    /**
+     * Custom domains of a stack's Workers. Only `infrastructureFor` sets it, from a site's `deployment.json`;
+     * `tenants.json` cannot.
+     */
+    domains?: SiteDomains;
     /** Shared Cloudflare Access team origin pushed to every site Worker. */
     accessTeamDomain: string;
     /** The Cloudflare account that holds the shared stack. */
@@ -127,6 +133,26 @@ export interface InfrastructureDefinition {
      * Defaults to the first site on the shared stack by id.
      */
     gallerySweeper?: string;
+}
+
+/**
+ * Custom domains of a site's own stack, as bare hostnames in a zone of the stack's Cloudflare account. Each named
+ * Worker is attached to its hostname as a Workers Custom Domain (Cloudflare creates the DNS record and certificate).
+ */
+export interface SiteDomains {
+    /** The site itself (its gateway Worker); becomes the site's origin. */
+    site?: string;
+    /** The public calendar feed Worker. */
+    calendarPublic?: string;
+    /** The public Gallery Worker. */
+    galleryPublic?: string;
+    /** The Ledger Worker, reached by the operator tools (the site uses a service binding). */
+    ledger?: string;
+    /**
+     * Whether the stack's Workers still answer on their workers.dev addresses; true when omitted. False switches
+     * them off, so every Worker reached by URL needs its domain.
+     */
+    workersDev?: boolean;
 }
 
 /** `tenants/<site>/deployment.json`: a site that runs on its own stack. */
@@ -153,6 +179,8 @@ export interface SiteDeployment {
     accessGlobalSessionDuration?: string;
     /** Module settings of this stack; the site's own override them key by key. */
     moduleSettings?: ModuleSettings;
+    /** Custom domains of the stack's Workers. */
+    domains?: SiteDomains;
 }
 
 export interface TenantFile {
@@ -231,8 +259,11 @@ const SITE_KEYS = [
 const DEPLOYMENT_KEYS = [
     "$schema", "schemaVersion", "resourcePrefix", "ledger", "accountId", "workersDevDomain", "authentication",
     "ledgerAdminEmail", "invoiceRendererOrigin", "kalApiOrigin", "accessSessionDuration", "accessGlobalSessionDuration",
-    "moduleSettings",
+    "moduleSettings", "domains",
 ] as const;
+const DOMAIN_KEYS = ["site", "calendarPublic", "galleryPublic", "ledger", "workersDev"] as const satisfies readonly (keyof SiteDomains)[];
+/** A lowercase DNS hostname with at least two labels and no trailing dot. */
+const HOSTNAME_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const TENANT_FILE_KEYS = ["$schema", "schemaVersion", ...SITE_KEYS] as const;
 const WORKERS_DEV_PATTERN = /^[a-z0-9][a-z0-9-]*\.workers\.dev$/;
 const ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/;
@@ -363,19 +394,51 @@ export async function loadTenantConfig(
         const active = process.env.VITE_STOR_TENANT?.trim();
         const resolved = resolveSite(raw.defaults, site, infrastructure.workersDevDomain, { lenient: Boolean(active) && site.id !== active });
         const deployment = await loadSiteDeployment(resolved, tenantsDirectory, { standalone: !shared });
-        // An account of its own brings its own workers.dev subdomain, unless the site names a hostname.
-        const domain = deployment?.workersDevDomain;
+        if (deployment?.domains) requireDomainsFor(resolved, deployment.domains);
         sites.push({
             ...resolved,
             deployment,
             fromTenantFile,
-            hostname: site.hostname ?? (domain ? `https://${site.id}.${domain}` : resolved.hostname),
+            hostname: siteHostname(site, resolved.hostname, deployment),
         });
     }
     if (infrastructure.gallerySweeper !== undefined && !stacks.some((stack) => stack.shared && stack.id === infrastructure.gallerySweeper)) {
         throw new TenantConfigError(`tenants.json infrastructure.gallerySweeper "${infrastructure.gallerySweeper}" is not a site on the shared stack`);
     }
     return { raw, infrastructure, sites, stacks };
+}
+
+/**
+ * A site's origin: its custom domain, else the hostname it names, else its workers.dev address, in its own account's
+ * subdomain when it has one.
+ */
+function siteHostname(site: SiteDefinition, resolved: string, deployment: SiteDeployment | null): string {
+    const custom = deployment?.domains?.site;
+    if (custom) {
+        const origin = `https://${custom}`;
+        if (site.hostname !== undefined && site.hostname.replace(/\/$/, "") !== origin) {
+            throw new TenantConfigError(
+                `Site "${site.id}": hostname "${site.hostname}" disagrees with deployment.json domains.site "${custom}"; remove one`,
+            );
+        }
+        return origin;
+    }
+    const domain = deployment?.workersDevDomain;
+    return site.hostname ?? (domain ? `https://${site.id}.${domain}` : resolved);
+}
+
+/** With workers.dev switched off, every Worker the site is reached through needs a domain. */
+function requireDomainsFor(site: Pick<ResolvedSite, "id" | "features">, domains: SiteDomains): void {
+    if (domains.workersDev !== false) return;
+    const label = `tenants/${site.id}/deployment.json domains`;
+    const needed: Array<keyof SiteDomains> = ["site", "calendarPublic", "ledger"];
+    if ((site.features as readonly string[]).includes("gallery")) needed.push("galleryPublic");
+    const missing = needed.filter((key) => domains[key] === undefined);
+    if (missing.length) {
+        throw new TenantConfigError(
+            `${label}: workersDev is false, so ${missing.join(", ")} need${missing.length === 1 ? "s" : ""} a domain (the Worker would have no address)`,
+        );
+    }
 }
 
 /**
@@ -513,10 +576,38 @@ export function parseSiteDeployment(
         result[key] = duration;
     }
     if (deployment.moduleSettings !== undefined) result.moduleSettings = parseModuleSettings(deployment.moduleSettings, `${label} moduleSettings`);
+    if (deployment.domains !== undefined) result.domains = parseDomains(deployment.domains, `${label} domains`);
     if (options.standalone) {
         for (const key of ["workersDevDomain", "ledgerAdminEmail", "authentication"] as const) {
             if (result[key] === undefined) throw new TenantConfigError(`${label}: ${key} is required when there is no tenants.json`);
         }
+    }
+    return result;
+}
+
+/** Check a `domains` block: distinct bare hostnames, none on workers.dev, and an optional workersDev switch. */
+function parseDomains(value: unknown, label: string): SiteDomains {
+    rejectUnknownKeys(label, value, DOMAIN_KEYS);
+    const domains = value as Record<string, unknown>;
+    const result: SiteDomains = {};
+    const seen = new Map<string, string>();
+    for (const key of ["site", "calendarPublic", "galleryPublic", "ledger"] as const) {
+        const host = domains[key];
+        if (host === undefined) continue;
+        if (typeof host !== "string" || !HOSTNAME_PATTERN.test(host)) {
+            throw new TenantConfigError(`${label}.${key} must be a bare lowercase hostname such as "app.example.com" (no scheme, path, or port)`);
+        }
+        if (host.endsWith(".workers.dev")) {
+            throw new TenantConfigError(`${label}.${key}: "${host}" is a workers.dev address; name a hostname in your own zone`);
+        }
+        const other = seen.get(host);
+        if (other) throw new TenantConfigError(`${label}: ${other} and ${key} are both "${host}"`);
+        seen.set(host, key);
+        result[key] = host;
+    }
+    if (domains.workersDev !== undefined) {
+        if (typeof domains.workersDev !== "boolean") throw new TenantConfigError(`${label}.workersDev must be true or false`);
+        result.workersDev = domains.workersDev;
     }
     return result;
 }
@@ -588,17 +679,18 @@ export function infrastructureFor(
     const withSettings = moduleSettings ? { moduleSettings } : {};
     if (!site.deployment) return { ...shared, ...withSettings };
     const prefix = site.deployment.resourcePrefix;
-    const origin = (worker: string) => `https://${worker}.${workersDevDomainFor(site, shared)}`;
+    const domains = site.deployment.domains;
+    const origin = (worker: string, custom: string | undefined) => custom ? `https://${custom}` : `https://${worker}.${workersDevDomainFor(site, shared)}`;
     const names = {
         ledgerWorker: `${prefix}-ledger`,
         invoicePdfsBucket: `${prefix}-invoice-pdfs`,
         calendarFeedsBucket: `${prefix}-calendar-feeds`,
         calendarPublicWorker: `${prefix}-calendar-public`,
-        calendarPublicOrigin: origin(`${prefix}-calendar-public`),
+        calendarPublicOrigin: origin(`${prefix}-calendar-public`, domains?.calendarPublic),
         galleryFilesBucket: `${prefix}-gallery-files`,
         galleryPublicBucket: `${prefix}-gallery-public`,
         galleryPublicWorker: `${prefix}-gallery-public`,
-        galleryPublicOrigin: origin(`${prefix}-gallery-public`),
+        galleryPublicOrigin: origin(`${prefix}-gallery-public`, domains?.galleryPublic),
     };
     return {
         ...shared,
@@ -611,7 +703,13 @@ export function infrastructureFor(
         ...(site.deployment.kalApiOrigin ? { kalApiOrigin: site.deployment.kalApiOrigin } : {}),
         ...(site.deployment.accessSessionDuration ? { accessSessionDuration: site.deployment.accessSessionDuration } : {}),
         ...(site.deployment.accessGlobalSessionDuration ? { accessGlobalSessionDuration: site.deployment.accessGlobalSessionDuration } : {}),
+        ...(domains ? { domains } : {}),
     };
+}
+
+/** Whether a stack's Workers still answer on workers.dev; the shared stack always does. */
+export function workersDevEnabled(infrastructure: Pick<InfrastructureDefinition, "domains">): boolean {
+    return infrastructure.domains?.workersDev ?? true;
 }
 
 /** Sites served by the shared Ledger, buckets, and public Workers. */
@@ -912,6 +1010,9 @@ export function validateDeploymentIsolation(
         if (!site.deployment) continue;
         const own = infrastructureFor(site, shared);
         for (const key of resourceKeys) claim(own[key], `site "${site.id}"`);
+        for (const [key, host] of Object.entries(own.domains ?? {})) {
+            if (typeof host === "string") claim(`domain ${host}`, `site "${site.id}" (${key})`);
+        }
         for (const other of sites) {
             if (other.id !== site.id && (other.hostname === site.hostname || other.id === own.ledgerWorker)) {
                 throw new TenantConfigError(`Site "${site.id}" collides with site "${other.id}"`);

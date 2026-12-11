@@ -291,7 +291,9 @@ export async function ensureTenant(
 	let accessAud: string | undefined;
 	let integrationsAud: string | undefined;
 	if (accessClient) {
-		const access = await ensureAccess(site, hostname, accessClient, options, infrastructure.accessSessionDuration);
+		// A site moved to its custom domain finds its application on the workers.dev address it had before.
+		const previousHostnames = infrastructure.domains?.site ? [`https://${site.id}.${infrastructure.workersDevDomain}`] : [];
+		const access = await ensureAccess(site, hostname, accessClient, options, infrastructure.accessSessionDuration, previousHostnames);
 		accessAud = access.aud;
 		integrationsAud = access.integrationsAud;
 		outcome.accessAud = accessAud;
@@ -359,6 +361,7 @@ async function ensureAccess(
 	client: CloudflareAccessClient,
 	options: Options,
 	sessionDuration?: string,
+	previousHostnames: readonly string[] = [],
 ): Promise<{ aud?: string; integrationsAud?: string }> {
 	const siteInput: AccessSiteInput = {
 		id: site.id,
@@ -366,11 +369,22 @@ async function ensureAccess(
 		hostname,
 		authorizedEmails: site.authorizedEmails,
 		integrations: site.integrations.map((integration) => integration.id),
+		previousHostnames,
 	};
 	const existingApps: ExistingAccessApp[] = await client.listApps();
 
-	// Pass 1: adopt the existing application or create it.
+	// Pass 1: adopt the existing application (moving it from a previous hostname) or create it.
 	const firstPass = planAccessApps([siteInput], existingApps, new Map());
+	const moveAction = firstPass.find((action) => action.kind === "move-app");
+	if (moveAction?.kind === "move-app") {
+		if (options.dryRun) {
+			console.log(`[dry-run] Would move Access application "${moveAction.name}" from ${moveAction.from} to ${moveAction.to}`);
+		} else {
+			const moved = await client.moveApp(moveAction.appId, moveAction.from, moveAction.to);
+			existingApps.splice(existingApps.findIndex((candidate) => candidate.id === moved.id), 1, moved);
+			console.log(`Site ${site.id}: moved Access application "${moved.name}" from ${moveAction.from} to ${moveAction.to}`);
+		}
+	}
 	const createAction = firstPass.find((action) => action.kind === "create-app");
 	let app = firstPass.find((action) => action.kind === "adopt-app");
 	if (createAction?.kind === "create-app") {
@@ -535,6 +549,16 @@ async function ensureIntegrationsAccess(
 	if (action.kind === "adopt-integrations-app") {
 		appId = action.appId;
 		aud = action.aud;
+	} else if (action.kind === "move-integrations-app") {
+		appId = action.appId;
+		aud = action.aud;
+		if (options.dryRun) {
+			console.log(`[dry-run] Would move Access application "${action.name}" from ${action.from} to ${action.to}`);
+		} else {
+			const moved = await client.moveApp(action.appId, action.from, action.to);
+			existingApps.splice(existingApps.findIndex((candidate) => candidate.id === moved.id), 1, moved);
+			console.log(`Site ${site.id}: moved Access application "${moved.name}" from ${action.from} to ${action.to}`);
+		}
 	} else {
 		if (options.dryRun) {
 			console.log(`[dry-run] Would create Access application "${action.name}" for ${action.domain}`);

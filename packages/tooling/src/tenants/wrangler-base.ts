@@ -45,3 +45,17 @@ export const WRANGLER_BASE: WranglerBase = {
     ai: { binding: "AI" },
     ratelimits: [{ name: "INTEGRATIONS_LIMITER", namespace_id: "21001", simple: { limit: 30, period: 60 } }],
 };
+
+/**
+ * Where a Worker answers: its workers.dev address unless that is switched off, and its custom domain when it has one
+ * (a Workers Custom Domain: Cloudflare creates the DNS record and the certificate on deploy).
+ */
+export function workerRouting(
+    customDomain: string | undefined,
+    workersDev: boolean,
+): { workers_dev: boolean; routes?: Array<{ pattern: string; custom_domain: true }> } {
+    return {
+        workers_dev: workersDev,
+        ...(customDomain ? { routes: [{ pattern: customDomain, custom_domain: true as const }] } : {}),
+    };
+}

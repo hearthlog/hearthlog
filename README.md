@@ -121,6 +121,27 @@ deletes a bucket, a Ledger, or an Access application. Account values (the worker
 Access team, the administrator email) are operator input in `deployment.json`, and secrets come
 from the environment.
 
+A site on its own stack can serve its Workers on custom domains in a Cloudflare zone of its account:
+
+```json
+"domains": {
+  "site": "app.example.com",
+  "calendarPublic": "cal.example.com",
+  "galleryPublic": "gallery.example.com",
+  "ledger": "ledger.example.com",
+  "workersDev": false
+}
+```
+
+Each named Worker is deployed as a Workers Custom Domain; Cloudflare creates the DNS record and
+certificate, so the deploy token also needs Zone: Read, Workers Routes: Edit, DNS: Edit, and SSL and
+Certificates: Edit on the zone. `domains.site` becomes the site's origin (and must agree with a
+`hostname` in `tenant.json`), and `ensure` moves the site's Access applications from its workers.dev
+address to it, keeping their audiences. `workersDev` (true when omitted) keeps the workers.dev
+addresses answering beside the domains; false switches them off, and then the site, the calendar
+feed, the Ledger and, with Gallery, the public Gallery each need a domain. Browser storage belongs
+to an origin, so devices sync from scratch on the new address.
+
 The site's repository deploys itself through `.github/workflows/deploy.yml`, which `init` writes.
 The workflow has a build job without secrets and a deploy job in a protected environment.
 
