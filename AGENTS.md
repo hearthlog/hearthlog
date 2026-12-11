@@ -158,8 +158,8 @@ Notes:
   repository; `pnpm tenant:export` writes one). `tenants.json` is optional and holds the shared stack's `infrastructure` and the `defaults` of
   the sites that use it. Never hand-write per-tenant wrangler config (`.generated/sites/<id>/wrangler.jsonc` is generated from the tenant files, the modules, and the base in
   `packages/tooling/src/tenants/wrangler-base.ts`). Run `pnpm check:tenants` after changes. Account values
-  (`workersDevDomain`, Access team, admin email, renderer origin) are operator input in `tenants.json` or, for a site on
-  its own stack, in its `deployment.json`; never constants in code.
+  (`workersDevDomain`, Access team, admin email, renderer origin, and a stack's custom `domains`) are operator input in
+  `tenants.json` or, for a site on its own stack, in its `deployment.json`; never constants in code.
 - **Access control.** Route guards derive access from the active tenant's
   enabled features. Navigation visibility is not an access check; do not treat
   it as one.

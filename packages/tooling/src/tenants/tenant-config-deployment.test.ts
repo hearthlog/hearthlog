@@ -98,3 +98,36 @@ test('module settings are shape-checked and layered key by key, site over deploy
         assert.equal(value.moduleSettings?.['org.example.media']?.endpoint, 'https://shared.example.com');
     }
 });
+
+test('custom domains route a stack\'s Workers to its own hostnames and can switch workers.dev off', async () => {
+    const { infrastructure, sites } = await loadTenantConfig();
+    const solo = siteById(sites, 'solo');
+    const domains = { site: 'app.example.com', calendarPublic: 'cal.example.com', galleryPublic: 'gallery.example.com', ledger: 'ledger.example.com', workersDev: false };
+    const deployment = parseSiteDeployment(solo, { schemaVersion: 1, resourcePrefix: 'solo-prod', ledger: 'dedicated', domains });
+    assert.deepEqual(deployment.domains, domains);
+    const own = infrastructureFor({ ...solo, deployment }, infrastructure);
+    assert.equal(own.calendarPublicOrigin, 'https://cal.example.com');
+    assert.equal(own.galleryPublicOrigin, 'https://gallery.example.com');
+    const route = (host: string) => [{ pattern: host, custom_domain: true }];
+    const frontend = buildTenantWranglerConfig({ ...solo, deployment, hostname: 'https://app.example.com' }, own);
+    assert.equal(frontend.workers_dev, false);
+    assert.deepEqual(frontend.routes, route('app.example.com'));
+    assert.equal((frontend.vars as Record<string, string>).CALENDAR_FEED_ORIGIN, 'https://cal.example.com');
+    assert.deepEqual(buildLedgerConfig(own).routes, route('ledger.example.com'));
+    assert.equal(buildLedgerConfig(own).workers_dev, false);
+    const feeds = buildCalendarPublicConfig(own, ['solo']);
+    assert.deepEqual([feeds.workers_dev, feeds.routes, feeds.vars.PUBLIC_ORIGIN], [false, route('cal.example.com'), 'https://cal.example.com']);
+    // Without domains nothing changes: workers.dev stays on and no route is written.
+    const plain = buildTenantWranglerConfig(solo, infrastructureFor(solo, infrastructure));
+    assert.equal(plain.workers_dev, true);
+    assert.equal(plain.routes, undefined);
+    assert.equal(buildLedgerConfig(infrastructureFor(solo, infrastructure)).routes, undefined);
+
+    const bad = (value: Record<string, unknown>) => parseSiteDeployment(solo, { schemaVersion: 1, resourcePrefix: 'solo-prod', ledger: 'dedicated', domains: value });
+    assert.throws(() => bad({ site: 'https://app.example.com' }), TenantConfigError);
+    assert.throws(() => bad({ site: 'App.example.com' }), TenantConfigError);
+    assert.throws(() => bad({ site: 'solo.example.workers.dev' }), TenantConfigError);
+    assert.throws(() => bad({ site: 'app.example.com', ledger: 'app.example.com' }), TenantConfigError);
+    assert.throws(() => bad({ workersDev: 'no' }), TenantConfigError);
+    assert.throws(() => bad({ api: 'api.example.com' }), TenantConfigError);
+});

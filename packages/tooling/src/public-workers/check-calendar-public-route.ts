@@ -18,7 +18,7 @@ export async function checkCalendarPublicRoute(origin: string, fetcher: Fetcher 
             : missingBody.includes('error code: 1042') ? 'Cloudflare error 1042'
             : missingBody.startsWith('<!DOCTYPE html>') ? 'unexpected HTML'
             : JSON.stringify(missingBody.slice(0, 80));
-        throw new Error(`Public calendar route did not reach the Worker at ${origin}/feed/… (HTTP ${missing.status}, ${body}). Check the Worker deployment, workers.dev route, and Access rules.`);
+        throw new Error(`Public calendar route did not reach the Worker at ${origin}/feed/… (HTTP ${missing.status}, ${body}). Check the Worker deployment, its route (workers.dev or custom domain), and Access rules.`);
     }
     const robots = await fetcher(`${origin}/robots.txt`, options);
     if (robots.status !== 200 || await robots.text() !== ROBOTS || robots.headers.get('X-Robots-Tag') !== NOINDEX) {

@@ -13,7 +13,7 @@ import { dirname, join, relative } from "node:path";
 
 import { GATEWAY_CRONS, moduleSettingProblem, type ModuleManifest } from "@hearthlog/contracts";
 
-import { WRANGLER_BASE } from "./wrangler-base.js";
+import { WRANGLER_BASE, workerRouting } from "./wrangler-base.js";
 import { gatewayEntryPath, loadModules, modulesForFeatures } from "../compose/compose-modules.js";
 import {
     gallerySweeperId,
@@ -21,6 +21,7 @@ import {
     loadTenantConfig,
     REPOSITORY_ROOT,
     TenantConfigError,
+    workersDevEnabled,
     type InfrastructureDefinition,
     type ResolvedSite,
     type SiteStack,
@@ -177,9 +178,9 @@ export function buildTenantWranglerConfig(
         main: `./${relative(directory, gatewayEntryPath(site.id))}`,
         compatibility_date: base.compatibility_date,
         compatibility_flags: base.compatibility_flags,
-        // Sites live on their Access-protected workers.dev hostname only:
+        // Sites live on their Access-protected workers.dev hostname or custom domain only:
         // version preview hostnames are never enabled.
-        workers_dev: true,
+        ...workerRouting(infrastructure.domains?.site, workersDevEnabled(infrastructure)),
         preview_urls: false,
         assets: {
             directory: relative(directory, join(REPOSITORY_ROOT, siteBuildDirectory(site.id))),

@@ -47,6 +47,7 @@ import {
     loadTenantConfig,
     REPOSITORY_ROOT,
     siteById,
+    workersDevEnabled,
     type InfrastructureDefinition,
     type ResolvedSite,
 } from "../tenants/tenant-config.js";
@@ -74,6 +75,14 @@ function tenantResources(site: ResolvedSite, shared: InfrastructureDefinition): 
 export async function buildPlan(siteId: string): Promise<DeploymentPlan> {
     const { infrastructure, sites } = await loadTenantConfig();
     const site = siteById(sites, siteId);
+    const own = infrastructureFor(site, infrastructure);
+    const domains = own.domains;
+    const customDomains = domains ? [
+        ...(domains.site ? [{ worker: site.id, host: domains.site }] : []),
+        ...(domains.ledger ? [{ worker: own.ledgerWorker, host: domains.ledger }] : []),
+        ...(domains.calendarPublic ? [{ worker: own.calendarPublicWorker, host: domains.calendarPublic }] : []),
+        ...(domains.galleryPublic && (site.features as readonly string[]).includes("gallery") ? [{ worker: own.galleryPublicWorker, host: domains.galleryPublic }] : []),
+    ] : [];
     const input: PlanInput = {
         site: {
             id: site.id,
@@ -82,10 +91,12 @@ export async function buildPlan(siteId: string): Promise<DeploymentPlan> {
             authorizedEmails: site.authorizedEmails,
             ledgerAppName: site.ledgerAppName,
             deployment: site.deployment ? { resourcePrefix: site.deployment.resourcePrefix, accountId: site.deployment.accountId } : null,
+            customDomains,
+            workersDev: workersDevEnabled(own),
         },
         modules: modulesForFeatures(loadModules(), site.features).map(({ manifest }) => ({ id: manifest.id, version: manifest.version })),
         resources: tenantResources(site, infrastructure),
-        accessTeamDomain: infrastructureFor(site, infrastructure).accessTeamDomain,
+        accessTeamDomain: own.accessTeamDomain,
         others: sites.filter((other) => other.id !== site.id).map((other) => ({ id: other.id, resources: tenantResources(other, infrastructure) })),
         // The shared stack holds every module's resources under the shared names.
         shared: infrastructure.ledgerWorker === "" ? undefined : tenantResources({ deployment: null, features: loadModules().flatMap(({ manifest }) => manifest.features.map((feature) => feature.id)) } as unknown as ResolvedSite, infrastructure),
@@ -102,6 +113,19 @@ function run(args: string[]): Promise<void> {
         child.on("error", reject);
         child.on("exit", (code) => (code === 0 ? resolveRun() : reject(new Error(`hearthlog ${args.join(" ")} exited with ${String(code)}`))));
     });
+}
+
+/**
+ * With workers.dev switched off, the site's old address must no longer reach its Worker. Cloudflare answers a
+ * disabled workers.dev route with 404 (or error 1042); anything else is reported, not fatal, since the switch can
+ * take a moment to spread.
+ */
+export async function checkWorkersDevOff(origin: string, fetcher: typeof fetch = fetch): Promise<string | null> {
+    const response = await fetcher(origin, { redirect: "manual" });
+    if (response.status === 404) return null;
+    const body = await response.text().catch(() => "");
+    if (body.includes("error code: 1042")) return null;
+    return `${origin} still answers (HTTP ${response.status}) although workers.dev is switched off`;
 }
 
 /** The origin must send an unauthenticated visitor to sign in, not serve the app. */
@@ -142,7 +166,14 @@ export function executorsFor(siteId: string, dedicated: boolean, options: Execut
         verify: async (step) => {
             const plan = await buildPlan(siteId);
             console.log(step.summary);
-            if (!options.dryRun) await checkProtected(plan.origin);
+            if (options.dryRun) return;
+            await checkProtected(plan.origin);
+            const { infrastructure, sites } = await loadTenantConfig();
+            const own = infrastructureFor(siteById(sites, siteId), infrastructure);
+            if (own.domains?.site && !workersDevEnabled(own)) {
+                const problem = await checkWorkersDevOff(`https://${siteId}.${own.workersDevDomain}`);
+                if (problem) console.warn(`Warning: ${problem}`);
+            }
         },
     };
 }
