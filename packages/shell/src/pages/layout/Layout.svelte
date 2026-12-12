@@ -113,7 +113,8 @@
     onMount(() => initializeAppearance(tenant.id));
 
     onMount(() => startup.startModules());
-    onMount(() => installShortcuts((href) => goto(href), {
+    let navigation: ReturnType<typeof NavBar>;
+    onMount(() => installShortcuts((href) => goto(navigation.sectionHref(href)), {
         toggleSidebar: () => { if (expandable.current) toggleSidebar(); },
         openShortcuts: () => { shortcutsOpen = true; },
     }));
@@ -340,7 +341,12 @@
         document.documentElement.style.setProperty("--stor-sidebar-width", `${sidebarWidth}px`);
     });
 
-    // CSS keys on this attribute (page tabs, the page label), so it follows the form the sidebar is in.
+    $effect(() => {
+        try {
+            if (localStorage.getItem('stor:density') === 'compact') document.documentElement.dataset.density = 'compact';
+        } catch { /* Default spacing when storage is unavailable. */ }
+    });
+
     $effect(() => {
         document.documentElement.dataset.sidebarCollapsed = String(sidebarCollapsed);
     });
@@ -382,6 +388,7 @@
 >
     <a href="#stor-main-content" class="stor-skip-link">Skip to main content</a>
     <NavBar
+        bind:this={navigation}
         userEmail={userEmail}
         logs={logs.value}
         lineage={logs.lineage}

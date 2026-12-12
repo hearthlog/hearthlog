@@ -123,7 +123,7 @@
                     </tr>
                 {/each}
             </thead>
-            <tbody>
+            <tbody class="stor-data-rows">
                 {#each rows as row (row.id)}
                     <tr class="align-middle transition-colors hover:bg-[var(--stor-surface-muted)]/70 {rowClass ? rowClass(row.original) : ''}">
                         {#each row.getAllCells() as cell (cell.id)}

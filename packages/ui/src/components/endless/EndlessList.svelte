@@ -39,6 +39,7 @@
     import { flushSync, untrack, type Snippet } from "svelte";
     import type { HTMLAttributes } from "svelte/elements";
     import { createVirtualizer, defaultRangeExtractor, measureElement } from "@tanstack/svelte-virtual";
+    import { registerReader } from "./reading-position.js";
     import { nearestKey, type EndlessAxis } from "../../utils/endless-axis.js";
     import type { BucketStore } from "./bucket-store.svelte.js";
     import IconArrowUp from "~icons/mdi/arrow-up";
@@ -53,7 +54,7 @@
     /** The motion blur's strongest standard deviation, in pixels. */
     const FAST_FORWARD_BLUR = 6;
 
-    type Aim = { key: string; find?: (block: HTMLElement) => HTMLElement | null; ratio: number; behavior: ScrollBehavior; measured: boolean; tries: number };
+    type Aim = { key: string; inset?: number; find?: (block: HTMLElement) => HTMLElement | null; ratio: number; behavior: ScrollBehavior; measured: boolean; tries: number };
 
     let {
         axis,
@@ -329,7 +330,8 @@
             const found = aiming.find?.(element) ?? null;
             const line = found ? found.getBoundingClientRect().top - view.top : top;
             const wanted = Math.min(view.height * aiming.ratio, line - top);
-            const delta = line - wanted;
+            const delta = aiming.inset === undefined ? line - wanted
+                : top + Math.min(aiming.inset, Math.max(0, element.offsetHeight - EDGE));
             const before = scroller.scrollTop;
             // Through the virtualizer, so an adjustment it deferred during the jump (iOS WebKit) is
             // dropped instead of landing on top of the place this settles on.
@@ -447,6 +449,25 @@
         untrack(() => scrollTo(opening));
     });
 
+    $effect(() => {
+        if (!scroller) return;
+        return registerReader(scroller, {
+            read() {
+                const view = viewport();
+                const element = block(lastVisible.key);
+                if (!view?.height || !element || aiming) return;
+                const rect = element.getBoundingClientRect();
+                if (rect.bottom <= view.top || rect.top >= view.top + view.height) return;
+                return { ...lastVisible, inset: view.top - rect.top };
+            },
+            restore(position) {
+                if (nearestKey(axis, position.key) !== position.key) return;
+                scrollTo(position);
+                if (aiming) aiming.inset = position.inset;
+            },
+        });
+    });
+
     // ---------------------------------------------------------------- what is in view
 
     let visibleFrame = 0;
@@ -547,6 +568,7 @@
     <div
         {...attributes}
         aria-busy={openingPlaceholder && !openingReady ? true : undefined}
+        data-endless-reader
         bind:this={scroller}
         class={["scroller", className]}
         onscroll={reportVisible}
