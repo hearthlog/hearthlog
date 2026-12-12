@@ -196,6 +196,13 @@ body:has([data-stor-drawer]) .stor-mobile-fab { visibility: hidden; }
     .stor-mobile-action { display: none; }
 }
 
+@media (min-width: 768px) {
+    .stor-calendar-page > .stor-calendar-header-row {
+        padding: 0 4px;
+        margin-bottom: calc(10px - var(--stor-section-gap));
+    }
+}
+
 .stor-calendar-layout { display: grid; align-items: start; min-width: 0; gap: var(--stor-section-gap); }
 
 .stor-calendar-agendas { display: grid; min-width: 0; gap: var(--stor-section-gap); }
@@ -372,10 +379,10 @@ html[data-sidebar-resizing] [data-testid="desktop-sidebar"], html[data-sidebar-r
 .stor-section-strip { flex: none; min-width: 0; padding: 0 16px; }
 @media (min-width: 768px) {
     .stor-section-strip:has(~ main .stor-sidebar-owned-tabs) { display: none; }
-    .stor-section-strip { padding: 6px 24px 0; }
+    .stor-section-strip { padding: 2px 8px 0; }
 }
 @media (max-width: 767px) {
-    html:has(.stor-section-strip) { --stor-mobile-header-height: calc(3.25rem + 44px + env(safe-area-inset-top)); }
+    html:has(.stor-section-strip:not(.stor-inline-tabs)) { --stor-mobile-header-height: calc(3.25rem + 48px + env(safe-area-inset-top)); }
     .stor-section-strip {
         position: fixed;
         inset: calc(3.25rem + env(safe-area-inset-top)) 0 auto;
@@ -383,5 +390,12 @@ html[data-sidebar-resizing] [data-testid="desktop-sidebar"], html[data-sidebar-r
         background: var(--stor-bg);
     }
     html[data-stor-scrolled] .stor-section-strip { background: var(--stor-surface-raised); }
-    .stor-section-strip .stor-page-tab { font-size: 13px; }
+    .stor-section-strip { padding-inline: 8px; }
+    .stor-section-strip.stor-inline-tabs { display: none; }
+    .stor-mobile-header:has(.stor-primary-tabs) { padding-inline-start: 6px; gap: 2px; }
+    .stor-mobile-header:has(.stor-primary-tabs) > div { flex-shrink: 0; }
+    :is(.stor-section-strip, .stor-mobile-header) .stor-page-tab {
+        font-size: 13px;
+        padding-inline: clamp(5px, calc(8vw - 20px), 9px);
+    }
 }

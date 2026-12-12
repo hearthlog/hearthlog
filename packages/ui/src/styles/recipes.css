@@ -53,20 +53,17 @@
         .stor-page-header[data-stuck] .stor-page-header-condensed { display: inline-flex; }
     }
     .stor-page-header h1, .stor-health-header h1 { font-size: var(--stor-text-title-1); line-height: var(--stor-text-title-1-line); letter-spacing: -.015em; }
-    /* Phone titles live in the shell. Desktop section titles stay visible at either sidebar width. */
     .stor-page-title { margin-bottom: 12px; text-wrap: balance; }
-    .stor-page-label { margin-bottom: 8px; font-size: clamp(26px, 2.5vw, 36px); line-height: 1.15; color: var(--stor-ink); }
     /* Serif titles: page and overlay titles only. Controls, data, and body copy stay in Inter.
        Newsreader is self-hosted with font-display: optional, so first paint never waits for it. */
-    .stor-page-title, .stor-page-label, .stor-serif-title { font-family: var(--stor-font-serif); font-weight: 500; letter-spacing: -.012em; font-optical-sizing: auto; }
+    .stor-page-title, .stor-serif-title { font-family: var(--stor-font-serif); font-weight: 500; letter-spacing: -.012em; font-optical-sizing: auto; }
     /* The type scale's named styles that need more than a size: the serif titles and the uppercase overline. */
     .stor-title-1, .stor-title-2 { font-family: var(--stor-font-serif); font-weight: 500; font-optical-sizing: auto; text-wrap: balance; }
     .stor-title-1 { font-size: var(--stor-text-title-1); line-height: var(--stor-text-title-1-line); letter-spacing: -.015em; }
     .stor-title-2 { font-size: var(--stor-text-title-2); line-height: var(--stor-text-title-2-line); letter-spacing: -.01em; }
     .stor-overline { font-size: var(--stor-text-overline); line-height: var(--stor-text-overline-line); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--stor-muted-text); }
     .stor-page-header-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
-    /* Tabs: one capsule track with a raised active pill. Page-level links use
-       .stor-primary-tabs; compact in-panel rows use .stor-section-tabs. */
+    /* In-panel switches use a recessed track. Section links sit directly on the page. */
     .stor-page-tabs, .stor-primary-tabs, .stor-section-tabs { position: relative; gap: 2px; border-radius: 9999px; background: var(--stor-surface-well); padding: 3px; box-shadow: var(--stor-well-inset); }
     .stor-page-tab { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; border-radius: 9999px; padding: 8px 14px; color: var(--stor-muted-text); font-size: 13px; font-weight: 600; white-space: nowrap; transition: color var(--stor-dur-2) ease, background-color var(--stor-dur-2) ease, box-shadow var(--stor-dur-2) ease; }
     .stor-page-tab:hover { color: var(--stor-ink); }
@@ -78,10 +75,34 @@
     .stor-tab-indicator { position: absolute; top: var(--stor-tab-y, 3px); left: 0; width: var(--stor-tab-w, 0px); height: var(--stor-tab-h, calc(100% - 6px)); border-radius: var(--stor-tab-r, 9999px); opacity: 0; pointer-events: none; transform: translateX(var(--stor-tab-x, 0px)); }
     .stor-tabs-sliding .stor-tab-indicator { opacity: 1; }
     .stor-tabs-ready .stor-tab-indicator { transition: transform var(--stor-tab-motion), width var(--stor-tab-motion), height var(--stor-tab-motion), opacity var(--stor-dur-2) ease; }
-    .stor-primary-tabs { width: fit-content; max-width: 100%; }
-    .stor-primary-tabs .stor-page-tab { font-size: 14px; padding-inline: 16px; }
-    /* Five sections fit a phone's row without scrolling the last one out of sight. */
-    @media (max-width: 639px) { .stor-primary-tabs .stor-page-tab { padding-inline: 12px; } }
+    .stor-primary-tabs {
+        width: fit-content;
+        max-width: 100%;
+        gap: 1px;
+        padding: 2px;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+    }
+    .stor-primary-tabs .stor-page-tab {
+        min-height: 32px;
+        padding: 4px 10px;
+        border-radius: 9px;
+        font-size: 13.5px;
+        font-weight: 500;
+    }
+    .stor-primary-tabs .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"], [aria-current="true"]) {
+        font-weight: 600;
+    }
+    .stor-primary-tabs .stor-page-tab:focus-visible { outline-offset: -2px; }
+    @media (hover: hover) {
+        .stor-primary-tabs .stor-page-tab:where(:hover):not(:is([aria-current], [aria-selected="true"], [data-state="active"])) {
+            background: color-mix(in srgb, var(--stor-ink) 5%, transparent);
+        }
+    }
+    @media (pointer: coarse), (max-width: 767px) {
+        .stor-primary-tabs .stor-page-tab { min-height: 44px; }
+    }
     .stor-section-tabs { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .stor-section-tabs .stor-page-tab { min-width: 0; padding: 8px 12px; }
     /* A count beside a tab's name is a quiet figure, not a chip. */
@@ -96,8 +117,7 @@
     .stor-segmented-option:hover { color: var(--stor-ink); }
     .stor-segmented-option:is([aria-pressed="true"], [data-state="active"], [data-checked="true"]) { color: var(--stor-ink); }
     @media (min-width: 640px) { .stor-segmented-option { min-height: 30px; } }
-    /* The selected pill: page tabs, segmented options and the sliding tab indicator. Navigation's pill, which in
-       the expanded sidebar is the card around the current section, sits a step above it. */
+    /* The indicator takes over the selected surface after measurement. */
     .stor-tab-indicator,
     .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"], [aria-current="true"]),
     .stor-segmented-option:is([aria-pressed="true"], [data-state="active"], [data-checked="true"]) { background: var(--stor-surface-raised); box-shadow: var(--stor-elevation-2); }
@@ -359,7 +379,7 @@
 }
 
 @media (max-width: 767px) {
-    .stor-page-label, .stor-sidebar-owned-tabs { display: none; }
+    .stor-sidebar-owned-tabs { display: none; }
 }
 
 @media (min-width: 1024px) {
@@ -369,10 +389,6 @@
     .stor-drawer[data-size="lg"] { max-width: 36rem; }
     body:has([data-stor-drawer]) .stor-notifications { right: calc(28rem + 32px); max-width: calc(100vw - 28rem - 48px); }
     body:has([data-stor-drawer][data-size="lg"]) .stor-notifications { right: calc(36rem + 32px); max-width: calc(100vw - 36rem - 48px); }
-}
-
-@media (max-width: 639px) {
-    .stor-page-label { margin-bottom: 6px; }
 }
 
 .stor-refined .stor-segmented-option { min-height: 44px; }
@@ -429,37 +445,20 @@ html[data-time-direction="back"]::view-transition-old(stor-main) { animation: st
 html[data-time-direction="back"]::view-transition-new(stor-main) { animation: stor-time-in-back var(--stor-dur-3) var(--stor-ease-out) both; }
 
 
-/* Page navigation uses an underline. Local switches keep their raised selection. */
-.stor-primary-tabs {
-    gap: clamp(12px, 2vw, 28px);
-    padding: 0;
-    background: transparent;
-    border-radius: 0;
-    box-shadow: none;
+/* Use the page gutter for headers above a module's own scrolling content. */
+.stor-page-header.stor-module-header {
+    padding: 4px 12px 6px;
 }
-.stor-primary-tabs .stor-page-tab {
-    min-height: 44px;
-    padding-inline: 2px;
-    border-radius: 3px;
-}
-.stor-primary-tabs .stor-page-tab:focus-visible { outline-offset: -2px; }
-.stor-primary-tabs .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"]) {
-    color: var(--stor-accent-text);
-    background: transparent;
-    box-shadow: inset 0 -2px currentColor;
-}
-.stor-primary-tabs.stor-tabs-sliding .stor-page-tab { box-shadow: none; }
-.stor-primary-tabs .stor-tab-indicator {
-    top: auto;
-    bottom: 0;
-    height: 3px;
-    background: var(--stor-accent-text);
-    box-shadow: none;
-}
-@media (forced-colors: active) {
-    .stor-primary-tabs .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"]) {
-        outline: 2px solid Highlight;
-        outline-offset: -3px;
+
+/* The page already provides the outside inset. Keep a smaller gap below navigation
+   than between two content sections, without changing panel spacing. */
+@media (min-width: 768px) {
+    .stor-page > .stor-page-header:has(.stor-sidebar-owned-tabs) {
+        padding: 0 4px;
+        margin-bottom: calc(10px - var(--stor-section-gap));
+    }
+    .stor-page > .stor-page-header[data-sticky]:has(.stor-sidebar-owned-tabs) {
+        top: 12px;
     }
 }
 .stor-summary .stor-metric-label { font-size: 13px; font-weight: 500; text-transform: none; letter-spacing: normal; }

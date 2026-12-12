@@ -10,7 +10,7 @@
         showTitle?: boolean;
         /**
          * Keeps the header row in view while the page scrolls (from 768px): once it reaches the top of the page panel
-         * it turns into a glass capsule that names the page, and the title and context step aside without moving
+         * it turns into a glass capsule, and the title and context step aside without moving
          * anything below. For pages that scroll the page itself; a list that scrolls on its own keeps its header above it.
          */
         sticky?: boolean;
@@ -42,12 +42,11 @@
         <h1 class="stor-page-title">{title}</h1>
     {:else}
         <h1 class="sr-only">{title}</h1>
-        <p class="stor-page-label" aria-hidden="true">{title}</p>
     {/if}
     <div class={["stor-page-header-row", stuck && "stor-glass-strong"]}>
-        {#if sticky}
+        {#if sticky && (showTitle || condensed)}
             <span class="stor-page-header-condensed">
-                <span class="stor-serif-title" aria-hidden="true">{title}</span>
+                {#if showTitle}<span class="stor-serif-title" aria-hidden="true">{title}</span>{/if}
                 {@render condensed?.()}
             </span>
         {/if}

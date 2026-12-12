@@ -310,7 +310,7 @@ import IconArrowRight from "~icons/mdi/arrow-right";
         <DataValue>{filteredEntityTypes.length === 1 ? ' collection' : ' collections'}</DataValue>
         {#if searchQuery.trim()}<span aria-hidden="true"> · </span>matching “{searchQuery.trim()}”{/if}
     {/snippet}
-    <PageHeader title="Entities" class="shrink-0 px-3 pt-4 pb-2" context={entityDescription}>
+    <PageHeader showTitle title="Entities" class="shrink-0 px-3 pt-4 pb-2" context={entityDescription}>
         <label class="relative min-w-0">
             <span class="sr-only">Search types</span>
             <IconSearch class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--stor-muted-text)]" />

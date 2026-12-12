@@ -1032,7 +1032,7 @@
 {/snippet}
 
 <div class="stor-calendar-page stor-page w-full p-2.5 max-md:flex max-md:h-full max-md:flex-col sm:p-3 lg:h-full">
-    <PageHeader title="Calendar" class="max-md:sr-only">
+    <PageHeader title="Calendar" class="stor-calendar-header-row max-md:sr-only">
         {#snippet tabs()}
             <MonthNavigator year={currentYear} month={currentMonth + 1} currentYear={boundaryNow.getFullYear()} currentMonth={boundaryNow.getMonth() + 1} subtitle={`${workingDayCount} working days`} onNavigate={chooseMonth} slide={false} compact />
         {/snippet}
