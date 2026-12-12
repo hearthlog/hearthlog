@@ -18,6 +18,9 @@ test('invoice tabs stay on the page and the dock resumes the selected tab', asyn
     const invoices = page.locator('aside [data-nav-link][href^="/invoices"]');
     test.skip(!await invoices.count(), 'Requires the Invoices module');
     await invoices.click();
+    const header = page.locator('main .stor-page-header').first();
+    await expect(header.locator('h1')).toHaveText('Invoices');
+    await expect(header.locator('.stor-page-label, .stor-page-header-condensed')).toHaveCount(0);
     const parties = page.getByRole('tab', { name: 'Parties' });
     await expect(parties).toBeVisible();
     await page.keyboard.press('[');
@@ -29,5 +32,6 @@ test('invoice tabs stay on the page and the dock resumes the selected tab', asyn
     await page.setViewportSize({ width: 360, height: 740 });
     await page.getByRole('navigation', { name: 'Mobile navigation' }).getByText('Invoices').click();
     await expect(page).toHaveURL(/tab=parties/);
+    await expect(page.getByTestId('phone-top-bar')).not.toContainText('Invoices');
     await expect(page.getByRole('navigation', { name: 'Invoices pages' }).getByRole('link', { name: 'Parties' })).toHaveAttribute('aria-current', 'page');
 });

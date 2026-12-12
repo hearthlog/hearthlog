@@ -420,6 +420,10 @@
     /** A copied log keeps its name in sight; the first log needs only the status. */
     const inCopiedLog = $derived(!!lineage && !!currentLogId && !lineage.rootIds.includes(currentLogId));
 
+    // A dock label already identifies the module. Use its header space for navigation.
+    const docked = $derived(mobilePrimaryLinks.some(isLinkActive));
+    const inlineTabs = $derived(docked && pageTabs.length > 0 && pageTabs.length <= 4 && !phoneSmall && !phoneHeader.glance && !inCopiedLog);
+
     function openLogChip(): void {
         openLogTree();
     }
@@ -618,7 +622,7 @@
     </span>
 {/snippet}
 
-<!-- The phone top bar: the section and sub-page on the left, the page's one figure and the log on the right. -->
+<!-- The phone bar keeps the log and the page figure reachable alongside local navigation. -->
 <header class="stor-mobile-header fixed inset-x-0 top-0 z-50 flex h-[calc(3.25rem+env(safe-area-inset-top))] items-center gap-2 pl-4 pr-2.5 pt-[env(safe-area-inset-top)] md:hidden" data-testid="phone-top-bar">
     {#if phoneHeader.selection}
         {@const selecting = phoneHeader.selection}
@@ -630,6 +634,10 @@
             <span class="min-[360px]:hidden"><span class="stor-brand-logo"><span class="stor-mark"></span></span></span>
             <span class="stor-brand-title hidden min-w-0 truncate text-[var(--stor-ink)] min-[360px]:block"><BrandWordmark title={tenant.title} /></span>
         </a>
+    {:else if inlineTabs}
+        <RouteTabs label={phoneTitle + " pages"} tabs={pageTabs} />
+    {:else if docked && pageTabs.length <= 4}
+        {#if phoneSmall}<span class="truncate text-sm font-medium">{phoneSmall}</span>{/if}
     {:else if phoneChildren.length > 3}
         <DropdownMenu.Root>
             <DropdownMenu.Trigger
@@ -637,7 +645,11 @@
                 aria-label={`${phoneSection.label}: ${phoneChild?.label ?? phoneTitle}. All pages`}
                 data-testid="phone-section-menu"
             >
-                {@render phoneTitleBlock(true)}
+                {#if docked}
+                    <span class="flex min-h-11 items-center gap-1 text-sm font-medium">{phoneSmall || "All pages"}<IconChevronDown class="h-4 w-4" /></span>
+                {:else}
+                    {@render phoneTitleBlock(true)}
+                {/if}
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
                 <DropdownMenu.Content side="bottom" align="start" sideOffset={6} loop class="stor-menu z-[var(--stor-layer-menu)] w-60 overflow-hidden p-1.5">
@@ -660,7 +672,7 @@
         <div class="flex min-w-0 shrink">{@render phoneTitleBlock(false)}</div>
     {/if}
     {#if !phoneHeader.selection}
-    <div class="ml-auto flex min-w-0 items-center justify-end gap-2">
+    <div class="ml-auto flex min-w-0 items-center gap-2 {docked && !inlineTabs && !phoneSmall && pageTabs.length <= 4 && phoneHeader.glance ? 'flex-1 justify-between' : 'justify-end'}">
         {#if phoneHeader.glance}{@render phoneHeader.glance()}{/if}
         {#if !phoneHeader.hideLog}
             <LogStatusChip
@@ -682,7 +694,7 @@
 
 {#if pageTabs.length && !phoneHeader.selection}
     <!-- The shared strip also serves desktop modules without their own route tabs. -->
-    <div class="stor-section-strip">
+    <div class="stor-section-strip" class:stor-inline-tabs={inlineTabs}>
         <RouteTabs label={phoneTitle + " pages"} tabs={pageTabs} />
     </div>
 {/if}
