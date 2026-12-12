@@ -378,7 +378,8 @@ html[data-sidebar-resizing] [data-testid="desktop-sidebar"], html[data-sidebar-r
 [data-nav-link][aria-current] svg { color: var(--stor-accent-text); }
 .stor-section-strip { flex: none; min-width: 0; padding: 0 16px; }
 @media (min-width: 768px) {
-    .stor-section-strip:has(~ main .stor-sidebar-owned-tabs) { display: none; }
+    /* PageHeader draws the section's pages; the strip remains for pages without one (a scene, an invoice). */
+    .stor-section-strip:has(~ main :is(.stor-sidebar-owned-tabs, [data-section-tabs])) { display: none; }
     .stor-section-strip { padding: 2px 8px 0; }
 }
 @media (max-width: 767px) {
