@@ -1,6 +1,6 @@
 {
   "name": "@hearthlog/mcp",
-  "version": "0.13.23",
+  "version": "0.13.24",
   "description": "Local Hearthlog MCP server: shares the SQLite materialization engine with the browser, syncs through Cloudflare Access (`cloudflared`), and exposes scoped read-only SQL, history, and module MCP tools over stdio.",
   "license": "AGPL-3.0-only",
   "repository": {
