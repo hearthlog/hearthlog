@@ -15,7 +15,8 @@
     import { nsfwToggle } from "./nsfw-toggle.svelte.js";
     import SidebarResizer from "./SidebarResizer.svelte";
     import NavItem from "./NavItem.svelte";
-    import NavFlyout from "./NavFlyout.svelte";
+    import { visibleReader, type ReadingPosition } from "@hearthlog/ui/components/endless/reading-position.js";
+    import RouteTabs from "@hearthlog/ui/components/ui/RouteTabs.svelte";
     import Tooltip from "@hearthlog/ui/components/ui/Tooltip.svelte";
     import LogStatusChip from "./LogStatusChip.svelte";
     import { logVersion, refreshLogVersion } from "@hearthlog/runtime/store/log-version.svelte.js";
@@ -35,7 +36,7 @@
     import IconEyeOff from "~icons/mdi/eye-off-outline";
     import IconEye from "~icons/mdi/eye-outline";
     import { DropdownMenu } from "bits-ui";
-    import { goto } from "$app/navigation";
+    import { goto, beforeNavigate, afterNavigate } from "$app/navigation";
     import { phoneHeader } from "@hearthlog/runtime/runtime/phone-header.svelte.js";
     import IconDockLeft from "~icons/mdi/dock-left";
     import IconDockRight from "~icons/mdi/dock-right";
@@ -75,8 +76,8 @@
     const nsfwLinks: NavLink[] = navigation.nsfw.map((link) => ({ ...link, icon: link.section ? MODULE_SECTION_ICONS[link.section] : FEATURE_ICONS[link.id as keyof typeof FEATURE_ICONS] }));
     const mobilePrimaryLinks = navLinks
         .filter((link) => link.mobilePrimary)
-        .sort((left, right) => (left.mobileOrder ?? 99) - (right.mobileOrder ?? 99));
-    const moreNavLinks = navLinks.filter((link) => !link.mobilePrimary);
+        .sort((left, right) => (left.mobileOrder ?? 99) - (right.mobileOrder ?? 99)).slice(0, 4);
+    const moreNavLinks = navLinks.filter((link) => !mobilePrimaryLinks.includes(link));
     nsfwToggle.open(tenant.id);
 
     let {
@@ -256,7 +257,8 @@
         const url = new URL(window.location.href);
         const link = navLinks.find((candidate) => (candidate.matchPaths ?? [candidate.path]).some((path) => pathMatches(url.pathname, path)));
         if (!link) return;
-        const title = placeTitle(document.title, link.label, tenant.title);
+        const title = placeTitle(document.title, link.label, tenant.title)
+            ?? link.children?.find(child => isChildActive(link, child))?.label;
         if (title) recentPlaces.record({ href: placeHref(url), title, section: link.id });
     }
 
@@ -300,7 +302,74 @@
         return (link.matchPaths ?? [link.path]).some(isActive);
     }
 
-    function linkHref(path: string): string { return path; }
+    // Keep the last working location only for this tab and log. Private destinations
+    // are absent from navLinks. Read the actual address to include shallow changes.
+    type Position = { href: string; top: number; reading?: ReadingPosition };
+    let positions = $state<Record<string, Position>>({});
+    let positionLog = $state<string | null>(null);
+    $effect(() => {
+        positionLog = currentLogId;
+        positions = {};
+    });
+
+    export function sectionHref(path: string): string {
+        const link = navLinks.find(item => item.path === path);
+        return link ? linkHref(path) : path;
+    }
+
+    function linkHref(path: string): string {
+        if (positionLog !== currentLogId) return path;
+        return positions[path]?.href ?? path;
+    }
+
+    beforeNavigate(({ from, to, shallow, type }) => {
+        if (shallow || !from || !to || !dataReady || !currentLogId || positionLog !== currentLogId) return;
+        const link = navLinks.find(isLinkActive);
+        if (!link || page.error || (link.matchPaths ?? [link.path]).some(path => pathMatches(to.url.pathname, path))) return;
+        if (type !== 'popstate') rememberPlace();
+        const url = new URL(type === "popstate" ? from.url : window.location.href);
+        for (const key of ['log', 'invoice', 'view', 'edit', 'create', 'upload', 'import']) url.searchParams.delete(key);
+        const main = document.querySelector<HTMLElement>('[data-stor-main]');
+        positions[link.path] = {
+            href: placeHref(url),
+            top: main?.scrollTop ?? 0,
+            reading: main ? visibleReader(main)?.read() : undefined,
+        };
+    });
+
+    let stopRestore: (() => void) | undefined;
+    afterNavigate(({ type, to }) => {
+        stopRestore?.();
+        if ((type !== 'link' && type !== 'goto') || !to || positionLog !== currentLogId) return;
+        const link = navLinks.find(isLinkActive);
+        const saved = link && positions[link.path];
+        const main = document.querySelector<HTMLElement>('[data-stor-main]');
+        if (!main || !saved || saved.href !== placeHref(to.url)) return;
+        // Lists may arrive after navigation. Stop as soon as the offset fits or the user takes over.
+        const restore = () => {
+            main.scrollTop = saved.top;
+            if (Math.abs(main.scrollTop - saved.top) >= 1) return;
+            if (saved.reading) {
+                const reader = visibleReader(main);
+                if (!reader) return;
+                reader.restore(saved.reading);
+            }
+            stopRestore?.();
+        };
+        const observer = new MutationObserver(restore);
+        const abort = new AbortController();
+        const timer = setTimeout(() => stopRestore?.(), 1500);
+        stopRestore = () => {
+            clearTimeout(timer);
+            observer.disconnect();
+            abort.abort();
+        };
+        for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+            main.addEventListener(event, stopRestore, { signal: abort.signal });
+        }
+        observer.observe(main, { childList: true, subtree: true });
+        requestAnimationFrame(() => { if (!abort.signal.aborted) restore(); });
+    });
 
     /** A query-only child keeps the section's current path, e.g. the viewed Finance month. */
     function childHref(link: NavLink, child: NavChild): string {
@@ -341,10 +410,13 @@
             : [],
     );
     const phoneChild = $derived(phoneChildren.find((child) => isChildActive(phoneSection as NavLink, child)) ?? null);
-    const phoneTitle = $derived(phoneChild?.label ?? phoneSection?.label ?? "");
-    const phoneSmall = $derived(
-        [phoneChildren.length > 0 ? phoneSection?.label : null, phoneHeader.context].filter(Boolean).join(" · "),
-    );
+    const phoneTitle = $derived(phoneSection?.label ?? "");
+    const phoneSmall = $derived(phoneHeader.context);
+    const pageTabs = $derived(phoneChildren.map(child => ({
+        label: child.label,
+        href: childHref(phoneSection as NavLink, child),
+        active: phoneChild?.id === child.id,
+    })));
     /** A copied log keeps its name in sight; the first log needs only the status. */
     const inCopiedLog = $derived(!!lineage && !!currentLogId && !lineage.rootIds.includes(currentLogId));
 
@@ -389,74 +461,11 @@
     {@const active = isLinkActive(link)}
     {@const badge = attention.badge(link.id)}
     {@const figure = attention.figure(link.id)}
-    {#if !collapsed}
-        <!-- The current section is one raised card: its row and its open sub-pages. -->
-        <div data-nav-section data-active={active ? '' : undefined}>
-            <!-- The count sits on the sub-page that holds the work while the section is open. -->
-            <NavItem
-                href={linkHref(link.path)}
-                icon={link.icon}
-                label={link.label}
-                {active}
-                {collapsed}
-                {badge}
-                {figure}
-                showCount={!(active && link.children)}
-            />
-            {#if link.children}
-                <!-- Sub-pages stay in the DOM and open in place; closed lists are invisible to focus. -->
-                <div class="stor-nav-sub" data-open={active ? '' : undefined}>
-                    <div class="stor-nav-sub-in">
-                        <ul class="stor-nav-children" aria-label={`${link.label} pages`}>
-                            {#each link.children as child}
-                                {@const childActive = active && isChildActive(link, child)}
-                                {@const childBadge = child.badgeId ? attention.badge(child.badgeId) : null}
-                                {@const childFigure = childBadge ? null : attention.figure(child.id)}
-                                <li><a
-                                    href={childHref(link, child)}
-                                    class="stor-nav-child {childActive ? 'stor-nav-child-active' : ''}"
-                                    aria-current={childActive ? "page" : undefined}
-                                    aria-label={childBadge || childFigure ? [child.label, childBadge?.label ?? childFigure?.label].join(', ') : undefined}
-                                >
-                                    <span class="min-w-0 truncate {childFigure ? 'flex-none' : 'flex-1'}">{child.label}</span>
-                                    {#if childBadge}
-                                        <span class="stor-nav-badge {childBadge.tone === 'negative' ? 'stor-nav-badge-negative' : 'stor-nav-badge-warning'}" aria-hidden="true">{childBadge.count}</span>
-                                    {:else if childFigure}
-                                        <span class="stor-nav-figure" aria-hidden="true">{childFigure.text}</span>
-                                    {/if}
-                                </a></li>
-                            {/each}
-                        </ul>
-                    </div>
-                </div>
-            {/if}
-        </div>
-    {:else if link.children}
-        <!-- Rail: a section with pages opens a flyout beside the rail. -->
-        <NavFlyout
-            label={link.label}
-            {badge}
-            {figure}
-            items={link.children.map((child) => ({
-                child,
-                href: childHref(link, child),
-                active: active && isChildActive(link, child),
-                badge: child.badgeId ? attention.badge(child.badgeId) : null,
-                figure: attention.figure(child.id),
-            }))}
-        >
-            {#snippet trigger()}
-                <NavItem href={linkHref(link.path)} icon={link.icon} label={link.label} {active} {collapsed} {badge} {figure} />
-            {/snippet}
-        </NavFlyout>
-    {:else}
-        <!-- Rail: a section without pages names itself in a tooltip. -->
-        <Tooltip content={[link.label, badge?.label, figure?.label].filter(Boolean).join(' · ')} side="right" delayDuration={150}>
-            {#snippet trigger({ props })}
-                <NavItem {...props} href={linkHref(link.path)} icon={link.icon} label={link.label} {active} {collapsed} {badge} {figure} />
-            {/snippet}
-        </Tooltip>
-    {/if}
+    <Tooltip disabled={!collapsed && !badge && !figure} content={[link.label, badge?.label, figure?.label].filter(Boolean).join(' · ')} side="right" delayDuration={350}>
+        {#snippet trigger({ props })}
+            <NavItem {...props} href={linkHref(link.path)} icon={link.icon} label={link.label} {active} {collapsed} {badge} {figure} />
+        {/snippet}
+    </Tooltip>
 {/snippet}
 
 <aside
@@ -610,7 +619,7 @@
 {/snippet}
 
 <!-- The phone top bar: the section and sub-page on the left, the page's one figure and the log on the right. -->
-<header class="stor-mobile-header fixed inset-x-0 top-0 z-50 flex h-[var(--stor-mobile-header-height)] items-center gap-2 pl-4 pr-2.5 pt-[env(safe-area-inset-top)] md:hidden" data-testid="phone-top-bar">
+<header class="stor-mobile-header fixed inset-x-0 top-0 z-50 flex h-[calc(3.25rem+env(safe-area-inset-top))] items-center gap-2 pl-4 pr-2.5 pt-[env(safe-area-inset-top)] md:hidden" data-testid="phone-top-bar">
     {#if phoneHeader.selection}
         {@const selecting = phoneHeader.selection}
         <p class="stor-serif-title mr-auto truncate text-[21px] text-[var(--stor-ink)]" role="status">{selecting.label}</p>
@@ -621,11 +630,11 @@
             <span class="min-[360px]:hidden"><span class="stor-brand-logo"><span class="stor-mark"></span></span></span>
             <span class="stor-brand-title hidden min-w-0 truncate text-[var(--stor-ink)] min-[360px]:block"><BrandWordmark title={tenant.title} /></span>
         </a>
-    {:else if phoneChildren.length > 0}
+    {:else if phoneChildren.length > 3}
         <DropdownMenu.Root>
             <DropdownMenu.Trigger
                 class="-ml-1 flex min-w-0 shrink items-center rounded-xl px-1 py-0.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)]"
-                aria-label={`${phoneSection.label}: ${phoneTitle}. Switch page`}
+                aria-label={`${phoneSection.label}: ${phoneChild?.label ?? phoneTitle}. All pages`}
                 data-testid="phone-section-menu"
             >
                 {@render phoneTitleBlock(true)}
@@ -671,11 +680,19 @@
     {/if}
 </header>
 
+{#if pageTabs.length && !phoneHeader.selection}
+    <!-- The shared strip also serves desktop modules without their own route tabs. -->
+    <div class="stor-section-strip">
+        <RouteTabs label={phoneTitle + " pages"} tabs={pageTabs} />
+    </div>
+{/if}
+
 {#if isMoreOpen && NavMoreDialog}
     <NavMoreDialog
         open={isMoreOpen}
         {userEmail}
-        links={moreNavLinks}
+        links={moreNavLinks.map(link => ({ ...link, path: linkHref(link.path), matchPaths: link.matchPaths ?? [link.path] }))}
+        recent={recentShown}
         {nsfwLinks}
         {nsfwVisible}
         nsfwLocked={nsfwActive}

@@ -23,6 +23,7 @@
         open,
         userEmail = "",
         links,
+        recent = [],
         nsfwLinks = [],
         nsfwVisible = false,
         nsfwLocked = false,
@@ -45,6 +46,7 @@
         open: boolean;
         userEmail?: string;
         links: NavLink[];
+        recent?: { href: string; title: string; sectionLabel: string; icon: Component }[];
         /** NSFW sections, listed under their own toggle. */
         nsfwLinks?: NavLink[];
         nsfwVisible?: boolean;
@@ -139,6 +141,20 @@
                     {/if}
                 </nav>
                 <div class="h-2" aria-hidden="true"></div>
+            {/if}
+
+            {#if recent.length}
+                <nav aria-label="Recently" class="mb-3">
+                    <h2 class="stor-overline px-2 py-1">Recently</h2>
+                    {#each recent as place}
+                        {@const Icon = place.icon}
+                        <a class="stor-recent-place min-h-11" href={place.href} onclick={close}>
+                            <Icon class="h-4 w-4 shrink-0" />
+                            <span class="min-w-0 flex-1 truncate">{place.title}</span>
+                            <span class="text-xs text-[var(--stor-muted-text)]">{place.sectionLabel}</span>
+                        </a>
+                    {/each}
+                </nav>
             {/if}
 
             <section aria-label="Log and sync" class="grid gap-2">

@@ -53,10 +53,9 @@
         .stor-page-header[data-stuck] .stor-page-header-condensed { display: inline-flex; }
     }
     .stor-page-header h1, .stor-health-header h1 { font-size: var(--stor-text-title-1); line-height: var(--stor-text-title-1-line); letter-spacing: -.015em; }
-    /* Section pages let the navigation name the place: the title is read by
-       assistive tech and shown as a compact label on mobile only. */
+    /* Phone titles live in the shell. Desktop section titles stay visible at either sidebar width. */
     .stor-page-title { margin-bottom: 12px; text-wrap: balance; }
-    .stor-page-label { margin-bottom: 8px; font-size: 18px; font-weight: 600; letter-spacing: -.01em; color: var(--stor-ink); }
+    .stor-page-label { margin-bottom: 8px; font-size: clamp(26px, 2.5vw, 36px); line-height: 1.15; color: var(--stor-ink); }
     /* Serif titles: page and overlay titles only. Controls, data, and body copy stay in Inter.
        Newsreader is self-hosted with font-display: optional, so first paint never waits for it. */
     .stor-page-title, .stor-page-label, .stor-serif-title { font-family: var(--stor-font-serif); font-weight: 500; letter-spacing: -.012em; font-optical-sizing: auto; }
@@ -364,9 +363,6 @@
 }
 
 @media (min-width: 1024px) {
-    /* Two-level sidebar: the expanded sidebar lists sub-pages and names the place, so page tab rows and labels step aside. */
-    html:not([data-sidebar-collapsed="true"]) .stor-sidebar-owned-tabs { display: none; }
-    html:not([data-sidebar-collapsed="true"]) .stor-page-label { display: none; }
     .stor-metric-value { font-size: 26px; line-height: 32px; }
     .stor-metric[data-size="lg"] .stor-metric-value { font-size: var(--stor-text-display); line-height: var(--stor-text-display-line); }
     .stor-drawer { top: 16px; right: 16px; height: calc(100dvh - 32px); max-width: 28rem; border-radius: 24px; overflow: hidden; padding-top: 0; }
@@ -431,3 +427,46 @@ html[data-time-direction="forward"]::view-transition-old(stor-main) { animation:
 html[data-time-direction="forward"]::view-transition-new(stor-main) { animation: stor-time-in-forward var(--stor-dur-3) var(--stor-ease-out) both; }
 html[data-time-direction="back"]::view-transition-old(stor-main) { animation: stor-time-out-back var(--stor-dur-2) var(--stor-ease-in) both; }
 html[data-time-direction="back"]::view-transition-new(stor-main) { animation: stor-time-in-back var(--stor-dur-3) var(--stor-ease-out) both; }
+
+
+/* Page navigation uses an underline. Local switches keep their raised selection. */
+.stor-primary-tabs {
+    gap: clamp(12px, 2vw, 28px);
+    padding: 0;
+    background: transparent;
+    border-radius: 0;
+    box-shadow: none;
+}
+.stor-primary-tabs .stor-page-tab {
+    min-height: 44px;
+    padding-inline: 2px;
+    border-radius: 3px;
+}
+.stor-primary-tabs .stor-page-tab:focus-visible { outline-offset: -2px; }
+.stor-primary-tabs .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"]) {
+    color: var(--stor-accent-text);
+    background: transparent;
+    box-shadow: inset 0 -2px currentColor;
+}
+.stor-primary-tabs.stor-tabs-sliding .stor-page-tab { box-shadow: none; }
+.stor-primary-tabs .stor-tab-indicator {
+    top: auto;
+    bottom: 0;
+    height: 3px;
+    background: var(--stor-accent-text);
+    box-shadow: none;
+}
+@media (forced-colors: active) {
+    .stor-primary-tabs .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"]) {
+        outline: 2px solid Highlight;
+        outline-offset: -3px;
+    }
+}
+.stor-summary .stor-metric-label { font-size: 13px; font-weight: 500; text-transform: none; letter-spacing: normal; }
+.stor-summary .stor-metric-value { font-variant-numeric: tabular-nums; }
+.stor-data-rows tr:not([aria-hidden]) > td { height: 60px; font-variant-numeric: tabular-nums; }
+.stor-data-rows tr[aria-selected="true"] { background: var(--stor-selected); }
+@media (pointer: fine) {
+    html[data-density="compact"] .stor-data-rows tr:not([aria-hidden]) > td { height: 44px; padding-block: 4px; }
+    html[data-density="compact"] .stor-panel { --stor-panel-padding: 16px; }
+}

@@ -4,7 +4,7 @@
 
     let { title, showTitle = false, children, context, tabs, condensed, sticky = false, sidebarTabs = false, class: className = "" }: {
         title: string;
-        /** The expanded desktop sidebar lists these sub-pages, so the tab row hides there. */
+        /** This page supplies its own desktop section tabs. The shell supplies the phone row. */
         sidebarTabs?: boolean;
         /** Detail pages name their subject, so the title stays visible. */
         showTitle?: boolean;

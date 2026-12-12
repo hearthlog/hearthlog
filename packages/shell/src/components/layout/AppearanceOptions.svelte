@@ -18,6 +18,15 @@
         { value: "light", label: "Light", description: "Always use light mode", icon: IconLight },
         { value: "dark", label: "Dark", description: "Always use dark mode", icon: IconDark },
     ];
+    let dense = $state(typeof document !== 'undefined' && document.documentElement.dataset.density === 'compact');
+
+    function changeDensity(compactRows: boolean): void {
+        dense = compactRows;
+        const value = dense ? 'compact' : 'comfortable';
+        document.documentElement.dataset.density = value;
+        try { localStorage.setItem('stor:density', value); }
+        catch { /* Still apply the choice in this window. */ }
+    }
 </script>
 
 {#if compact}
@@ -76,3 +85,8 @@
     {/each}
 </fieldset>
 {/if}
+
+<label class="mt-1 flex min-h-11 cursor-pointer items-center justify-between gap-3 px-2 text-sm">
+    Compact tables
+    <input type="checkbox" checked={dense} onchange={(event) => changeDensity(event.currentTarget.checked)} />
+</label>

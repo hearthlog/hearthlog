@@ -2,15 +2,11 @@
     /* Raw native controls: sizing only; the look is `.stor-field-control` (add both classes). */
     .stor-native-field { width: 100%; min-height: 44px; padding: 0 12px; font-size: 16px; }
     @media (min-width: 640px) { .stor-native-field { min-height: 36px; font-size: 14px; } }
-    /* Navigation: the current destination is a raised pill, the same selection as tabs. In the expanded
-       sidebar the pill is a card around the whole section, its row and its open sub-pages. */
+    /* The current module floats above the canvas. */
     :root { --stor-nav-hover: color-mix(in srgb, var(--stor-ink) 5%, transparent); }
     /* The pill glides between rows (navIndicator). The selected row keeps its own look until the pill is placed. */
     .stor-nav-indicator { position: absolute; z-index: 0; left: 0; top: 0; border-radius: 12px; opacity: 0; pointer-events: none; will-change: transform; }
     .stor-nav-sliding .stor-nav-indicator { opacity: 1; }
-    [data-nav-section] { position: relative; border-radius: 12px; }
-    [data-nav-section][data-active] { background: var(--stor-surface-raised); box-shadow: var(--stor-nav-card-shadow); }
-    [data-nav-section] .stor-nav-selected, .stor-nav-sliding [data-nav-section][data-active] { background: transparent; box-shadow: none; }
     /* A section's live figure: muted, right-aligned, and the first thing to truncate when the sidebar is narrow. */
     .stor-nav-figure { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: 12px; font-weight: 500; color: var(--stor-muted-text); font-variant-numeric: tabular-nums; }
     .stor-nav-badge { min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-weight: 650; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -19,11 +15,6 @@
     .stor-nav-badge-dot { position: absolute; top: 7px; right: 8px; min-width: 0; width: 8px; height: 8px; padding: 0; box-shadow: 0 0 0 2px var(--stor-sidebar); }
     .stor-nav-badge-dot.stor-nav-badge-negative { background: var(--stor-negative); }
     .stor-nav-badge-dot.stor-nav-badge-warning { background: var(--stor-warning); }
-    /* Sub-pages open and close in place, so the rows below glide instead of jumping. */
-    .stor-nav-sub { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--stor-dur-3) var(--stor-ease-out); }
-    .stor-nav-sub[data-open] { grid-template-rows: 1fr; }
-    .stor-nav-sub-in { min-height: 0; overflow: hidden; visibility: hidden; transition: visibility 0s linear var(--stor-dur-3); }
-    .stor-nav-sub[data-open] > .stor-nav-sub-in { visibility: visible; transition-delay: 0s; }
     /* Recently: two-line rows whose icons sit in the navigation's icon column. */
     /* The NSFW toggle reads as a group heading that opens; it disables itself while an NSFW section is in view. */
     .stor-nsfw-toggle { display: flex; align-items: center; gap: 6px; min-height: 30px; border-radius: 8px; font-size: var(--stor-text-overline); line-height: var(--stor-text-overline-line); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stor-muted-text); transition: color var(--stor-dur-1), background-color var(--stor-dur-1); }
@@ -47,25 +38,6 @@
     /* Skip link: hidden until keyboard focus, then floats above the shell chrome. */
     .stor-skip-link { position: fixed; left: 12px; top: 12px; z-index: var(--stor-layer-tooltip); padding: 10px 16px; border-radius: 999px; background: var(--stor-surface-raised); box-shadow: var(--stor-elevation-3); color: var(--stor-ink); font-size: 13px; font-weight: 600; text-decoration: none; transform: translateY(-160%); opacity: 0; pointer-events: none; transition: transform var(--stor-dur-2) var(--stor-ease-out), opacity var(--stor-dur-1) var(--stor-ease-out); }
     .stor-skip-link:focus-visible { transform: none; opacity: 1; pointer-events: auto; outline: 2px solid var(--stor-focus); outline-offset: 2px; }
-    /* Rail flyout: a section's pages beside the rail, opened by hover or keyboard focus (NavFlyout). */
-    .stor-nav-fly { position: fixed; z-index: 60; width: 13rem; padding: 8px; border-radius: 16px; background: var(--stor-surface-overlay); box-shadow: var(--stor-elevation-3); opacity: 0; visibility: hidden; transform: translateX(-4px); transition: opacity var(--stor-dur-2) var(--stor-ease-out), transform var(--stor-dur-2) var(--stor-ease-out), visibility 0s linear var(--stor-dur-2); }
-    .stor-nav-fly[data-open] { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
-    /* A bridge across the gap keeps the pointer inside while it travels from the rail to the flyout. */
-    .stor-nav-fly::before { content: ""; position: absolute; left: -14px; top: 0; bottom: 0; width: 14px; }
-    .stor-nav-fly ul { display: grid; gap: 1px; margin: 0; padding: 0; list-style: none; }
-    .stor-nav-fly-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 8px; font-size: 13px; font-weight: 600; color: var(--stor-ink); }
-    /* Sub-pages line up with the section's label inside its card (row padding 12px + 18px icon + 10px gap). */
-    .stor-nav-children { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0 0 6px; }
-    .stor-nav-child { position: relative; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 40px; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--stor-muted-text); transition: color var(--stor-dur-1) ease, background-color var(--stor-dur-1) ease; }
-    .stor-nav-child:hover { color: var(--stor-ink); background: var(--stor-nav-hover); }
-    .stor-nav-child:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--stor-focus); }
-    .stor-nav-child .stor-nav-badge { min-width: 18px; height: 16px; padding: 0 5px; font-size: 10px; line-height: 16px; }
-    /* Selection is ink, so red keeps meaning late work. The leading bar aligns under the parent icon spine. */
-    .stor-nav-child-active { color: var(--stor-ink); font-weight: 600; }
-    .stor-nav-child-active::before { content: ""; position: absolute; left: 20px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--stor-ink); }
-    .stor-nav-fly .stor-nav-child { height: 32px; padding: 0 8px; }
-    .stor-nav-fly .stor-nav-child-active { padding-left: 14px; }
-    .stor-nav-fly .stor-nav-child-active::before { left: 0; }
     .stor-dock-badge { position: absolute; top: -3px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; font-size: 9.5px; font-weight: 700; line-height: 16px; text-align: center; color: var(--stor-negative-text); box-shadow: 0 0 0 2px var(--stor-surface-raised); }
     .stor-dock-badge-negative { background: var(--stor-negative); }
     .stor-dock-badge-warning { background: var(--stor-warning); color: var(--stor-surface); }
@@ -393,4 +365,23 @@ html[data-sidebar-resizing] [data-testid="desktop-sidebar"], html[data-sidebar-r
 
 @media (max-width: 1023px) {
     [data-under-action] [data-timeline-scroll] { padding-bottom: calc(var(--stor-mobile-action-height) + 2 * var(--stor-mobile-stack-gap)); }
+}
+
+
+[data-nav-link][aria-current] svg { color: var(--stor-accent-text); }
+.stor-section-strip { flex: none; min-width: 0; padding: 0 16px; }
+@media (min-width: 768px) {
+    .stor-section-strip:has(~ main .stor-sidebar-owned-tabs) { display: none; }
+    .stor-section-strip { padding: 6px 24px 0; }
+}
+@media (max-width: 767px) {
+    html:has(.stor-section-strip) { --stor-mobile-header-height: calc(3.25rem + 44px + env(safe-area-inset-top)); }
+    .stor-section-strip {
+        position: fixed;
+        inset: calc(3.25rem + env(safe-area-inset-top)) 0 auto;
+        z-index: 49;
+        background: var(--stor-bg);
+    }
+    html[data-stor-scrolled] .stor-section-strip { background: var(--stor-surface-raised); }
+    .stor-section-strip .stor-page-tab { font-size: 13px; }
 }
