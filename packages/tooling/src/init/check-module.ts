@@ -168,6 +168,24 @@ export function borderWarnings(directory: string): string[] {
     return warnings;
 }
 
+/**
+ * Lines where a module draws its own section navigation. PageHeader draws the section's pages from the manifest, so
+ * a module's own row would show them twice or in another place. A warning, so older modules still check.
+ */
+export function sectionTabWarnings(directory: string): string[] {
+    const patterns = [/\bsidebarTabs\b/, /stor-sidebar-owned-tabs/];
+    const source = join(resolve(directory), "src");
+    if (!existsSync(source)) return [];
+    const warnings: string[] = [];
+    for (const entry of readdirSync(source, { recursive: true }) as string[]) {
+        if (!/\.(?:svelte|css)$/.test(entry)) continue;
+        readFileSync(join(source, entry), "utf8").split("\n").forEach((line, index) => {
+            if (patterns.some((pattern) => pattern.test(line))) warnings.push(`src/${entry}:${index + 1}`);
+        });
+    }
+    return warnings;
+}
+
 export function checkModule(options: CheckModuleOptions): void {
     const work = options.work ? resolve(options.work) : mkdtempSync(join(tmpdir(), "hearthlog-check-module-"));
     try {
@@ -177,6 +195,8 @@ export function checkModule(options: CheckModuleOptions): void {
         console.log(`Checking ${name} in a throwaway site at ${work}`);
         const borders = borderWarnings(options.directory);
         if (borders.length) console.warn(`Warning: ${borders.length} line(s) draw a border or divider the floating shell replaces with space and shadow (AGENTS.md, Depth):\n  ${borders.slice(0, 20).join("\n  ")}${borders.length > 20 ? `\n  and ${borders.length - 20} more` : ""}`);
+        const sectionTabs = sectionTabWarnings(options.directory);
+        if (sectionTabs.length) console.warn(`Warning: ${sectionTabs.length} line(s) draw the module's own section tabs; list the pages as manifest children and PageHeader draws them (AGENTS.md, Navigation):\n  ${sectionTabs.slice(0, 20).join("\n  ")}`);
         run("pnpm", ["install", "--no-frozen-lockfile"], work);
         run("pnpm", ["build"], work);
         console.log(`${name} composes into a site and builds.`);

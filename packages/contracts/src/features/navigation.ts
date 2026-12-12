@@ -26,6 +26,8 @@ export interface Destination {
 export interface NavChild {
     id: string;
     label: string;
+    /** Name on a phone's page row, where the full one would not fit ("Foods" for "Food library"). */
+    shortLabel?: string;
     /** Route of the sub-page; a query-only child keeps the section's current path. */
     href: string;
     /** Query parameter value that selects this child (`tab=…`), or null for the default. */
@@ -40,6 +42,7 @@ const FEATURE_CHILDREN: Partial<Record<FeatureId, NavChild[]>> = {
 export interface SectionLink {
     id: string;
     label: string;
+    shortLabel?: string;
     href: string;
     feature: string | null;
     secondary: boolean;
@@ -58,7 +61,7 @@ export function sectionLinks(sectionId: string, features: ReadonlySet<string>): 
     if (!section) return [];
     return section.children
         .filter((child) => child.feature ? features.has(child.feature) : moduleRouteAllowed(child.requiresRoute!, features))
-        .map((child) => ({ id: child.id, label: child.label, href: child.href, feature: child.feature ?? null, secondary: child.secondary ?? false }));
+        .map((child) => ({ id: child.id, label: child.label, ...(child.shortLabel ? { shortLabel: child.shortLabel } : {}), href: child.href, feature: child.feature ?? null, secondary: child.secondary ?? false }));
 }
 
 const SECTION_BY_FEATURE = new Map(MODULE_SECTIONS.flatMap((section) =>
@@ -81,7 +84,7 @@ export function buildNavigation(config: NavigationConfig) {
                 subtitle: links.filter((link) => !link.secondary).map((link) => link.label).join(', '),
                 keywords: section.keywords, section: section.id,
                 matchPaths: links.map((link) => link.href), mobilePrimary: section.mobilePrimary, mobileOrder: section.mobileOrder,
-                children: links.length > 1 ? links.map(({ id, label, href }) => ({ id, label, href })) : undefined }];
+                children: links.length > 1 ? links.map(({ id, label, shortLabel, href }) => ({ id, label, ...(shortLabel ? { shortLabel } : {}), href })) : undefined }];
         }
         return [{ id, ...meta, group: meta.navGroup, children: FEATURE_CHILDREN[id]?.length ? FEATURE_CHILDREN[id] : undefined }];
     });

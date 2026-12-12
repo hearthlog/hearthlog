@@ -63,6 +63,8 @@
     .stor-title-2 { font-size: var(--stor-text-title-2); line-height: var(--stor-text-title-2-line); letter-spacing: -.01em; }
     .stor-overline { font-size: var(--stor-text-overline); line-height: var(--stor-text-overline-line); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--stor-muted-text); }
     .stor-page-header-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+    /* The views line: ways to look at this page, then its tools. Always below the section tabs and actions. */
+    .stor-page-header-views { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
     /* In-panel switches use a recessed track. Section links sit directly on the page. */
     .stor-page-tabs, .stor-primary-tabs, .stor-section-tabs { position: relative; gap: 2px; border-radius: 9999px; background: var(--stor-surface-well); padding: 3px; box-shadow: var(--stor-well-inset); }
     .stor-page-tab { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; border-radius: 9999px; padding: 8px 14px; color: var(--stor-muted-text); font-size: 13px; font-weight: 600; white-space: nowrap; transition: color var(--stor-dur-2) ease, background-color var(--stor-dur-2) ease, box-shadow var(--stor-dur-2) ease; }

@@ -13,6 +13,8 @@ export type NavGroup = 'Money' | 'Life' | 'Tools';
 export interface ModuleNavChild {
     id: string;
     label: string;
+    /** Name on a phone's page row, where the full one would not fit. */
+    shortLabel?: string;
     href: string;
     /** Query value (`tab=…`) that selects this child, or null for the default. */
     tab?: string | null;
@@ -92,6 +94,8 @@ export interface ModuleSection {
     children: Array<{
         id: string;
         label: string;
+        /** Name on a phone's page row, where the full one would not fit. */
+        shortLabel?: string;
         href: string;
         /** Shown when this feature is enabled; omit with `requiresRoute` for a combined page. */
         feature?: string;
@@ -546,9 +550,10 @@ export function validateManifest(value: unknown, source = 'hearthlog.module.json
         if (feature.nsfw && feature.mobilePrimary) fail(label, 'an nsfw feature cannot be a mobile tab');
         for (const [childIndex, child] of ((feature.children ?? []) as unknown[]).entries()) {
             const childLabel = `${label} children[${childIndex}]`;
-            const value = keys(childLabel, child, ['id', 'label', 'href', 'tab', 'badgeId']);
+            const value = keys(childLabel, child, ['id', 'label', 'shortLabel', 'href', 'tab', 'badgeId']);
             text(`${childLabel} id`, value.id, FEATURE_ID);
             text(`${childLabel} label`, value.label);
+            if (value.shortLabel !== undefined) text(`${childLabel} shortLabel`, value.shortLabel);
             text(`${childLabel} href`, value.href, /^\/[^\s]*$/);
         }
         for (const [shortcutIndex, shortcut] of ((feature.shortcuts ?? []) as unknown[]).entries()) {
@@ -591,7 +596,8 @@ export function validateManifest(value: unknown, source = 'hearthlog.module.json
         if (!['Money', 'Life', 'Tools'].includes(section.navGroup as string)) fail(label, 'navGroup must be Money, Life, or Tools');
         if (!Array.isArray(section.children) || section.children.length === 0) fail(label, 'children must not be empty');
         for (const [index, raw] of section.children.entries()) {
-            const child = keys(`${label} children[${index}]`, raw, ['id', 'label', 'href', 'feature', 'requiresRoute', 'secondary']);
+            const child = keys(`${label} children[${index}]`, raw, ['id', 'label', 'shortLabel', 'href', 'feature', 'requiresRoute', 'secondary']);
+            if (child.shortLabel !== undefined) text(`${label} children[${index}] shortLabel`, child.shortLabel);
             text(`${label} children[${index}] href`, child.href, ROUTE_PATH);
             if ((child.feature === undefined) === (child.requiresRoute === undefined)) fail(label, 'each child names a feature or a requiring route');
             if (child.feature !== undefined && !featureIds.includes(child.feature as string)) fail(label, `unknown feature "${String(child.feature)}"`);

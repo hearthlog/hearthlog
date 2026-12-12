@@ -595,9 +595,15 @@ imported through `.generated/module-sources.generated.css` only for tenants that
 
 - Page skeleton: `<svelte:head><title>… | {tenant.title}</title></svelte:head>`,
   `PageHeader` (one `h1`, actions, context/tabs), `PageDataStatus`, then
-  content sections. Section pages hide the title visually (mobile label only,
-  `showTitle` off) because navigation names the place; detail pages that name
-  their subject pass `showTitle`. `PageHeader` has no description prop. A page that scrolls the page itself can
+  content sections. Section pages show no title (the `h1` is for screen readers):
+  the sidebar names the module and the section tabs name the page; detail pages that name
+  their subject pass `showTitle`.
+- Navigation: a section's pages are its manifest `children` (a `tab` query child for a page that switches in
+  place, `shortLabel` for a phone row that would clip). `PageHeader` draws them as the first thing in its row on
+  tablet and desktop, the page's actions (`children`) at the row's end; the shell shows them on phones. A module
+  never draws its own section tabs (`check-module` warns on `sidebarTabs`). Controls that belong with the tabs,
+  such as a month switcher, go in `tabs`; ways to look at the page (All / Favourites) go in `views`, a raised
+  segmented switch on the second line, with search, filters and sort in `tools` beside it. `PageHeader` has no description prop. A page that scrolls the page itself can
   pass `sticky`: from 768px the header row stays 10px below the top of the page panel and, once stuck, becomes a
   glass capsule with the page's name and an optional `condensed` snippet (one short figure); a page whose list
   scrolls on its own keeps its header above the list.

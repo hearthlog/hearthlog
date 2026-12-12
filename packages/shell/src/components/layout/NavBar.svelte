@@ -17,6 +17,7 @@
     import NavItem from "./NavItem.svelte";
     import { visibleReader, type ReadingPosition } from "@hearthlog/ui/components/endless/reading-position.js";
     import RouteTabs from "@hearthlog/ui/components/ui/RouteTabs.svelte";
+    import { sectionTabs } from "@hearthlog/ui/state/section-tabs.svelte.js";
     import Tooltip from "@hearthlog/ui/components/ui/Tooltip.svelte";
     import LogStatusChip from "./LogStatusChip.svelte";
     import { logVersion, refreshLogVersion } from "@hearthlog/runtime/store/log-version.svelte.js";
@@ -412,11 +413,23 @@
     const phoneChild = $derived(phoneChildren.find((child) => isChildActive(phoneSection as NavLink, child)) ?? null);
     const phoneTitle = $derived(phoneSection?.label ?? "");
     const phoneSmall = $derived(phoneHeader.context);
-    const pageTabs = $derived(phoneChildren.map(child => ({
-        label: child.label,
-        href: childHref(phoneSection as NavLink, child),
-        active: phoneChild?.id === child.id,
-    })));
+    const sectionPages = $derived(phoneChildren.map(child => {
+        const badge = child.badgeId ? attention.badge(child.badgeId) : null;
+        return {
+            label: child.label,
+            shortLabel: child.shortLabel ?? child.label,
+            href: childHref(phoneSection as NavLink, child),
+            active: phoneChild?.id === child.id,
+            count: badge?.count,
+        };
+    }));
+    /** The phone strip and bar: short names, so a section's pages fit a narrow row. */
+    const pageTabs = $derived(sectionPages.map(({ shortLabel, href, active, count }) => ({ label: shortLabel, href, active, count })));
+    // Every PageHeader draws the open section's pages from here on tablet and desktop.
+    $effect(() => {
+        sectionTabs.label = phoneTitle + " pages";
+        sectionTabs.tabs = sectionPages.map(({ label, href, active, count }) => ({ label, href, active, count }));
+    });
     /** A copied log keeps its name in sight; the first log needs only the status. */
     const inCopiedLog = $derived(!!lineage && !!currentLogId && !lineage.rootIds.includes(currentLogId));
 
@@ -693,7 +706,7 @@
 </header>
 
 {#if pageTabs.length && !phoneHeader.selection}
-    <!-- The shared strip also serves desktop modules without their own route tabs. -->
+    <!-- Phones always; on wider screens only pages without a PageHeader, which draws these itself. -->
     <div class="stor-section-strip" class:stor-inline-tabs={inlineTabs}>
         <RouteTabs label={phoneTitle + " pages"} tabs={pageTabs} />
     </div>
