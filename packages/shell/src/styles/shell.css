@@ -400,3 +400,46 @@ html[data-sidebar-resizing] [data-testid="desktop-sidebar"], html[data-sidebar-r
         padding-inline: clamp(5px, calc(8vw - 20px), 9px);
     }
 }
+
+/* The page head (Dec 2026). A section page's PageHeader renders here from 768px, whatever the module's own layout:
+   section tabs, the page's actions and its views line always start at the same point, with the same insets and the
+   same gap to the content, and stay in view while the page scrolls. Modules style what is inside the header, never
+   where it sits, so the geometry here wins over a module's header class. */
+.stor-page-header-home { display: contents; }
+.stor-page-head:empty { display: none; }
+@media (min-width: 768px) {
+    [data-stor-main] > .stor-page-head {
+        position: sticky;
+        top: 0;
+        z-index: var(--stor-layer-sticky);
+        padding: 12px 12px 10px;
+        background: var(--stor-page);
+        transition: box-shadow var(--stor-dur-2) ease;
+    }
+    html[data-stor-scrolled] [data-stor-main] > .stor-page-head { box-shadow: 0 1px 0 var(--stor-border); }
+    [data-stor-main] > .stor-page-head > .stor-page-header {
+        position: static !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border-radius: 0 !important;
+        background: none !important;
+        box-shadow: none !important;
+        backdrop-filter: none !important;
+    }
+    [data-stor-main] > .stor-page-head .stor-page-header-row {
+        min-height: 44px;
+        margin: 0 !important;
+        padding: 0 !important;
+        gap: 8px 12px !important;
+    }
+    /* The views line is one height in every module. */
+    [data-stor-main] > .stor-page-head .stor-page-header-views { min-height: 36px; }
+    /* Every first-line item is centred in the same 44px line, even when a views line follows. */
+    [data-stor-main] > .stor-page-head .stor-page-header-row > :not(.stor-page-header-views) { display: flex; min-height: 44px; align-items: center; }
+    /* The page starts right under the head: the head already holds the top inset. */
+    [data-stor-main] > .stor-page-head:not(:empty) ~ *,
+    [data-stor-main] > .stor-page-head:not(:empty) ~ :not(.stor-page) > .stor-page { margin-top: 0 !important; padding-top: 0 !important; }
+    /* A page that fits the screen (Finance, Calendar, Gallery, Health's days) takes the height the head leaves. */
+    [data-stor-main][data-page-fit]:has(> .stor-page-head:not(:empty)) { display: flex; flex-direction: column; }
+    [data-stor-main][data-page-fit] > .stor-page-head:not(:empty) ~ * { flex: 1 1 0; min-height: 0; height: auto !important; }
+}
