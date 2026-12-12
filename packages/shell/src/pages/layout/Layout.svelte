@@ -422,6 +422,9 @@
         data-page-fit={pageFitsScreen(page.url.pathname) ? "" : undefined}
     >
         <MovedBanner />
+        <!-- The page head: a section page's PageHeader moves in here from 768px (see PageHeader), so every module's
+             tabs, actions and views sit in the same place with the same insets, and stay in view while the page scrolls. -->
+        <div class="stor-page-head" data-stor-page-head></div>
         {#if $workspaceReadiness.error}
             <ErrorPage error={$workspaceReadiness.error} />
         {:else}
