@@ -59,3 +59,31 @@ export function refreshTargetsFor(eventTypes: Iterable<string> | 'all'): readonl
     }
     return [...keys];
 }
+
+let moduleRoutes: Array<{ path: string; keys: readonly string[] }> | undefined;
+
+/** Each module feature's path with the module's refresh keys, longest path first. */
+function featureRoutes(): Array<{ path: string; keys: readonly string[] }> {
+    if (moduleRoutes) return moduleRoutes;
+    const keysOfModule = new Map(MODULE_REFRESH_SCOPES.map((scope) => [scope.module, scope.keys]));
+    moduleRoutes = MODULE_FEATURES
+        .filter((feature) => typeof feature.path === 'string' && feature.path.length > 1)
+        .map((feature) => ({ path: feature.path as string, keys: keysOfModule.get(feature.module) ?? [] }))
+        .sort((left, right) => right.path.length - left.path.length);
+    return moduleRoutes;
+}
+
+/**
+ * Whether a page at `route` may show data behind these refresh keys. A module page reads only its own module's
+ * tables, so it is affected only by that module's keys; every other page (Calendar, entities, history, developer,
+ * anything unknown) is treated as affected by any change.
+ */
+export function pagesAffectedBy(keys: readonly string[]): (route: string) => boolean {
+    const changed = new Set(keys);
+    return (route) => {
+        const pathname = route.split(/[?#]/, 1)[0]!;
+        const owner = featureRoutes().find(({ path }) => pathname === path || pathname.startsWith(`${path}/`));
+        if (!owner) return true;
+        return owner.keys.some((key) => changed.has(key));
+    };
+}

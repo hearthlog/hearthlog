@@ -26,7 +26,7 @@ vi.mock('#generated/modules', async (importOriginal) => {
     };
 });
 
-const { refreshTargetsFor, SYNC_INVALIDATION_TARGETS } = await import('./sync-invalidation.js');
+const { pagesAffectedBy, refreshTargetsFor, SYNC_INVALIDATION_TARGETS } = await import('./sync-invalidation.js');
 
 const ANY_CHANGE = ['app:history', 'app:developer', 'app:entities', 'app:entity-types'];
 
@@ -56,5 +56,28 @@ describe('refreshTargetsFor', () => {
         expect(refreshTargetsFor(['ENTITY_TYPE_DEFINED'])).toBe(SYNC_INVALIDATION_TARGETS);
         expect(refreshTargetsFor(['TRANSACTION_CREATED', 'SOMETHING_ELSE'])).toBe(SYNC_INVALIDATION_TARGETS);
         expect(refreshTargetsFor('all')).toBe(SYNC_INVALIDATION_TARGETS);
+    });
+});
+
+describe('pagesAffectedBy', () => {
+    it('ties a module page to its own module keys only', () => {
+        const affected = pagesAffectedBy(refreshTargetsFor(['NOTE_ADDED']));
+        expect(affected('/notes')).toBe(true);
+        expect(affected('/notes/123?tab=tags')).toBe(true);
+        expect(affected('/finance')).toBe(false);
+        expect(affected('/finance/accounts')).toBe(false);
+    });
+
+    it('treats core and unknown pages as affected by any change', () => {
+        const affected = pagesAffectedBy(refreshTargetsFor(['NOTE_ADDED']));
+        expect(affected('/calendar')).toBe(true);
+        expect(affected('/entities/note')).toBe(true);
+        expect(affected('/somewhere-else')).toBe(true);
+    });
+
+    it('does not take a path that only starts like a module path for that module', () => {
+        expect(pagesAffectedBy(['app:notes'])('/notesbook')).toBe(true);
+        expect(pagesAffectedBy(['app:transactions'])('/notesbook')).toBe(true);
+        expect(pagesAffectedBy(['app:transactions'])('/notes')).toBe(false);
     });
 });

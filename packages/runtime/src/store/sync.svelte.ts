@@ -1,7 +1,7 @@
 import { baselineVersion, directivesReachBehind, installBaseline, loadArchivedHistory, REPLAY_DIRECTIVES } from '../history/baseline.js';
-import { waitForPageUpdates } from '../runtime/page-data.svelte.js';
+import { forgetChangedPages, waitForPageUpdates } from '../runtime/page-data.svelte.js';
 import { pageVisible } from '../runtime/visibility.js';
-import { announceInvalidation } from '../runtime/invalidation.js';
+import { announceInvalidation, onInvalidation } from '../runtime/invalidation.js';
 import { measurementMetadata } from '../utils/perf.js';
 import { launch } from './launch-history.js';
 import { invalidate } from '$app/navigation';
@@ -73,7 +73,7 @@ import {
     withExclusiveSyncLock,
     type SyncTrigger,
 } from './sync-coordinator.js';
-import { refreshTargetsFor } from './sync-invalidation.js';
+import { pagesAffectedBy, refreshTargetsFor } from './sync-invalidation.js';
 import { describeClashes, findClashes, type EntityClash } from './conflict-merge.js';
 import {
     holdTabLock,
@@ -367,6 +367,8 @@ async function handleTabChange(change: TabChange): Promise<void> {
 }
 
 if (typeof window !== 'undefined') {
+    // Every refresh by key (sync, other tabs, log tools, undo) also retires recently visited pages that show it.
+    onInvalidation((keys) => forgetChangedPages(pagesAffectedBy(keys)));
     onTabChange((change) => {
         void handleTabChange(change).catch((error) => console.warn('[Sync] Could not apply a change from another tab', error));
     });
@@ -1247,9 +1249,12 @@ export async function runSyncCoordinator(trigger: SyncTrigger): Promise<void> {
 
 /** `eventTypes`: what was committed, so other tabs refresh only pages showing it; left out, they refresh all. */
 export function signalLocalChange(eventTypes?: Iterable<string>): void {
+    const types = eventTypes ? [...eventTypes] : undefined;
+    // Recently visited pages that show what was saved must not come back with what they showed before.
+    forgetChangedPages(pagesAffectedBy(refreshTargetsFor(types ?? 'all')));
     notifyEventsChanged();
     void updatePendingCount();
-    announceChange('commit', eventTypes);
+    announceChange('commit', types);
     if (import.meta.env.VITE_E2E === '1') return;
     if (synchronizationSuspended || typeof window === 'undefined' || !syncStatus.isOnline) return;
     if (uploadDebounceTimeout) clearTimeout(uploadDebounceTimeout);

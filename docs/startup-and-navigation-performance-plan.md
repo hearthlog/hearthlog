@@ -1,7 +1,7 @@
 # Startup and navigation performance plan
 
-Status: phases 1 and 2 committed and the core part of phase 3 implemented (not committed) on `perf/warm-start` (stacked on `fix/jst-offline-sync-integrity`), not pushed. Phase 3's module
-part and phases 4–6 not started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
+Status: phases 1, 2 and the core part of phase 3 committed, phase 4 implemented (not committed), on `perf/warm-start` (stacked on `fix/jst-offline-sync-integrity`), not pushed. Phase 3's module
+part and phases 5–6 not started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
 Performance dashboard show the effect after release.
 
 Date: 2026-12-13.
@@ -108,9 +108,26 @@ with month navigation working and no console errors.
 
 ## Phase 4: recently visited pages
 
-Replace the single `activeResource` with a small LRU (about eight) keyed by workspace scope and route. Going back shows
-the cached value and refreshes it in the background; phase 2 key sets evict changed entries; a log switch clears all.
-Filters already live in the URL; scroll uses SvelteKit snapshots.
+Implemented on `perf/warm-start`, not committed.
+
+- `page-data.svelte.ts` keeps the last eight page resources (route and workspace key) instead of one. Going back to a
+  page reuses its resource: its last data shows at once and the page loads again in the background, through the same
+  `refreshing` state a sync refresh uses. Pages that keep a stale view while loading (entity list, Calendar) need no
+  change.
+- **Leaving the cache.** When a change is applied, recently visited pages that may show it are forgotten, so they
+  never come back with data known to be old: every refresh by key (`onInvalidation`: sync, other tabs, log tools,
+  undo) and every local save (`signalLocalChange`, by its event types). A module page is tied to its module's keys
+  through the feature paths (`pagesAffectedBy`); Calendar, entities, history, developer and unknown pages count as
+  affected by any change. A change to the workspace (tenant or log) clears the cache. The open page is never forgotten;
+  SvelteKit reloads it.
+- **Scroll and filters.** Filters live in the URL, so they are part of the cache key. Scroll is left to the browser
+  and SvelteKit's history restoration, which works better now that the content is there when it restores.
+- A change that is not announced by key (a direct `invalidate` in a module, a page's own refresh) can leave a cached
+  page one load behind; it shows its last data and the background load replaces it.
+
+Checked in the browser on the e2e build: going back to the entity list shows its rows 1–2 ms after the URL changes
+(the first visit waited for the queries). What remains before the URL changes is SvelteKit's navigation itself
+(tearing down the previous page; 60–700 ms in the dev build), which this phase does not touch.
 
 ## Phase 5: warm sync
 
