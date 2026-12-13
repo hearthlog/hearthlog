@@ -11,6 +11,7 @@ import type {
 } from '../event/types.js';
 import { commitLocalEventBatch, SubmissionMismatchError, submissionContent } from './local-commit.js';
 import { validateCommandEvents } from './validation.js';
+import { localStoreStatus, VOLATILE_STORAGE_MESSAGE } from '../store/local-store.svelte.js';
 import { loadArchivedHistory } from '../history/baseline.js';
 
 export { CommandValidationError, validateCommandEvents } from './validation.js';
@@ -42,6 +43,9 @@ export async function executeLocalCommand(
     eventOrEvents: ExtendedAppEvent | ExtendedAppEvent[],
     options: LocalCommandOptions = {},
 ): Promise<LocalCommandResult> {
+    if (localStoreStatus.storageType === 'memory' && import.meta.env.VITE_E2E !== '1') {
+        throw new Error(VOLATILE_STORAGE_MESSAGE);
+    }
     const events = Array.isArray(eventOrEvents) ? eventOrEvents : [eventOrEvents];
     validateCommandEvents(events);
 

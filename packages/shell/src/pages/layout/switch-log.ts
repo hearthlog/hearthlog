@@ -1,6 +1,6 @@
 import { invalidate } from "$app/navigation";
 import { eventLogFilename } from "@hearthlog/runtime/store/event-log.svelte.js";
-import { loadStoredLogSnapshot, runSyncCoordinator, stopRealtime } from "@hearthlog/runtime/store/sync.svelte.js";
+import { loadStoredLogSnapshot, runSyncCoordinator, withLogSyncPaused } from "@hearthlog/runtime/store/sync.svelte.js";
 import { logs } from "@hearthlog/runtime/store/logs.svelte.js";
 import { prepareForkFiles } from "@hearthlog/runtime/log-management.js";
 import { SYNC_INVALIDATION_TARGETS } from "@hearthlog/runtime/store/sync-invalidation.js";
@@ -30,12 +30,14 @@ export async function switchLog(logId: string, options: { onPreparing?: (name: s
             selectedLog = logs.value.find((log) => log.id === logId);
             if (!selectedLog || selectedLog.status !== "ready") throw new Error("Fork is still preparing");
         }
-        beginReadTargetTransition();
-        transitionStarted = true;
-        await stopRealtime();
+        const logName = selectedLog.name;
+        await withLogSyncPaused(async () => {
+            beginReadTargetTransition();
+            transitionStarted = true;
 
-        await eventLogFilename.set(logId, selectedLog.name);
-        await loadStoredLogSnapshot(logId, []);
+            await eventLogFilename.set(logId, logName);
+            await loadStoredLogSnapshot(logId, []);
+        });
         await runSyncCoordinator("manual");
         await waitForWorkspace();
         announceInvalidation(SYNC_INVALIDATION_TARGETS);

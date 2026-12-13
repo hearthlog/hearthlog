@@ -1,4 +1,4 @@
-import { derived, get } from 'svelte/store';
+import { derived, get, writable } from 'svelte/store';
 import { workspaceReadiness } from './readiness.js';
 
 export interface CommandAvailability {
@@ -6,9 +6,11 @@ export interface CommandAvailability {
     unavailableReason: string | null;
 }
 
-export const commandAvailability = derived(workspaceReadiness, (workspace): CommandAvailability => ({
-    available: workspace.ready,
-    unavailableReason: workspace.ready ? null : 'Wait for local data to open.',
+export const commandStorageError = writable<string | null>(null);
+
+export const commandAvailability = derived([workspaceReadiness, commandStorageError], ([workspace, storageError]): CommandAvailability => ({
+    available: workspace.ready && storageError === null,
+    unavailableReason: storageError ?? (workspace.ready ? null : 'Wait for local data to open.'),
 }));
 
 export function runCommandAction(action: () => void): boolean {

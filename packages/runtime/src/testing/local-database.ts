@@ -48,6 +48,7 @@ export function createLocalDatabase(tables: readonly string[] = ["calendar_event
                 "log_id" TEXT NOT NULL,
                 "status" TEXT NOT NULL DEFAULT 'pending',
                 "replacement_for" TEXT,
+                "observed_versions" TEXT,
                 "created_at" TEXT DEFAULT (datetime('now')),
                 "updated_at" TEXT DEFAULT (datetime('now'))
             );
@@ -102,6 +103,7 @@ export function createLocalDatabase(tables: readonly string[] = ["calendar_event
                 "created_at" TEXT DEFAULT (datetime('now'))
             );
 
+    CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE sync_logs (id TEXT PRIMARY KEY, timestamp INTEGER, type TEXT, message TEXT, details TEXT);
     `);
     sqlite.exec(`

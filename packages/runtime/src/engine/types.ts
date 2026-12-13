@@ -45,8 +45,6 @@ export interface MaterializerDeps {
     ensureSchema?(scope: MaterializerScope): Promise<void>;
     recreateModuleTables?(tables: readonly string[]): Promise<void>;
     getLedgerClient?(): MaterializerLedgerClient;
-    rebuildVersionCache?(scope: MaterializerScope): Promise<void>;
-    updateVersionsFromEvents?(scope: MaterializerScope, events: readonly StoredEvent[]): Promise<void>;
     rebuildReadModel?(scope: MaterializerScope): Promise<void>;
     loadArchivedHistory?(scope: MaterializerScope): Promise<void>;
     verifyScopeUnchanged?(scope: MaterializerScope): Promise<void>;

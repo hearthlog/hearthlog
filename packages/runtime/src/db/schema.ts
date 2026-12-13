@@ -78,6 +78,7 @@ export const CORE_TABLE_DDLS: readonly string[] = [
         "log_id" TEXT NOT NULL,
         "status" TEXT NOT NULL DEFAULT 'pending',
         "replacement_for" TEXT,
+        "observed_versions" TEXT,
         "created_at" TEXT DEFAULT (datetime('now')),
         "updated_at" TEXT DEFAULT (datetime('now'))
     );`,
@@ -220,12 +221,16 @@ export async function recreateModuleProjectionTablesFor(
     tables: readonly string[],
     approvedTables: ReadonlySet<string>,
 ): Promise<void> {
-    for (const table of tables) {
-        await sql.raw(`DROP TABLE IF EXISTS "${table}"`).execute(database);
-    }
-    const recreated = new Set(tables.filter((table) => approvedTables.has(table)));
-    for (const ddl of getEntityDDLForTables(recreated)) await sql.raw(ddl).execute(database);
-    for (const ddl of getEntityIndexDDLForTables(recreated)) await sql.raw(ddl).execute(database);
+    if (tables.length === 0) return;
+    await database.transaction().execute(async (tx) => {
+        await tx.deleteFrom('schema_meta').where('key', 'like', 'projection-fingerprint:%').execute();
+        for (const table of tables) {
+            await sql.raw(`DROP TABLE IF EXISTS "${table}"`).execute(tx);
+        }
+        const recreated = new Set(tables.filter((table) => approvedTables.has(table)));
+        for (const ddl of getEntityDDLForTables(recreated)) await sql.raw(ddl).execute(tx);
+        for (const ddl of getEntityIndexDDLForTables(recreated)) await sql.raw(ddl).execute(tx);
+    });
 }
 
 export async function migrateCoreSchema(
@@ -233,6 +238,7 @@ export async function migrateCoreSchema(
     database: Kysely<Database>,
     approvedTables: ReadonlySet<string>,
 ): Promise<void> {
+    await sql.raw(SCHEMA_META_DDL).execute(database);
     const schema = await inspectCoreSchema(database, approvedTables);
     if (schema.user_version === SCHEMA_VERSION) {
         // A current version alone does not prove snapshot support was initialized.
@@ -282,6 +288,7 @@ export async function migrateCoreSchema(
     await addColumn(sql`ALTER TABLE raw_events ADD COLUMN action_index INTEGER`);
     await addColumn(sql`ALTER TABLE raw_events ADD COLUMN action_size INTEGER`);
     await addColumn(sql`ALTER TABLE raw_events ADD COLUMN actor TEXT`);
+    await addColumn(sql`ALTER TABLE local_batches ADD COLUMN observed_versions TEXT`);
 
     // Generated CREATE TABLE statements are idempotent and ensure newly added
     // approved entities exist even when Vite HMR keeps the SQLite worker
@@ -407,7 +414,7 @@ async function createScopedSupportTables(database: Kysely<Database>): Promise<vo
     )`.execute(database);
     await sql`CREATE TABLE IF NOT EXISTS local_batches (
         id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, log_id TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending', replacement_for TEXT,
+        status TEXT NOT NULL DEFAULT 'pending', replacement_for TEXT, observed_versions TEXT,
         created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now'))
     )`.execute(database);
     await sql`CREATE TABLE IF NOT EXISTS outbox_operations (
@@ -459,20 +466,14 @@ async function reconcileEntityScope(
     database: Kysely<Database>,
     approvedTables: ReadonlySet<string>,
 ): Promise<void> {
-    for (const tableName of ENTITY_TABLE_NAMES) {
-        const exists = await sql<{ name: string }>`
-            SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${tableName}
-        `.execute(database);
-        if (exists.rows.length === 0) continue;
-        if (approvedTables.has(tableName)) continue;
-        await sql.raw(`DROP TABLE "${tableName}"`).execute(database);
-    }
-    for (const ddl of getEntityDDLForTables(approvedTables)) {
-        await sql.raw(ddl).execute(database);
-    }
-    for (const ddl of getEntityIndexDDLForTables(approvedTables)) {
-        await sql.raw(ddl).execute(database);
-    }
+    await database.transaction().execute(async tx => {
+        await tx.deleteFrom('schema_meta').where('key', 'like', 'projection-fingerprint:%').execute();
+        for (const tableName of ENTITY_TABLE_NAMES) {
+            if (!approvedTables.has(tableName)) await sql.raw(`DROP TABLE IF EXISTS "${tableName}"`).execute(tx);
+        }
+        for (const ddl of getEntityDDLForTables(approvedTables)) await sql.raw(ddl).execute(tx);
+        for (const ddl of getEntityIndexDDLForTables(approvedTables)) await sql.raw(ddl).execute(tx);
+    });
 }
 
 interface SchemaColumnInfo {

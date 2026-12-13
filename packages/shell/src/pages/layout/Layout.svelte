@@ -401,7 +401,7 @@
         syncErrorMessage={syncStatus.errorMessage}
         pendingUploads={syncStatus.pendingUploads}
         needsAttention={syncStatus.needsAttention}
-        offlineAvailable={offlineReadiness.phase === "available"}
+        offlineAvailable={offlineReadiness.phase === "available" && localStoreStatus.storageType !== "memory"}
         lastSyncedAt={syncStatus.lastSyncedAt}
         collapsed={sidebarCollapsed}
         onToggleCollapsed={toggleSidebar}
@@ -421,6 +421,11 @@
         class="min-h-0 flex-1 overflow-y-auto pt-[var(--stor-mobile-header-height)] focus:outline-none lg:pt-0"
         data-page-fit={pageFitsScreen(page.url.pathname) ? "" : undefined}
     >
+        {#if localStoreStatus.storageType === "memory"}
+            <div class="m-2.5 rounded-xl bg-[var(--stor-surface-muted)] p-3 text-sm" role="alert">
+                Local storage is unavailable. You can browse this workspace. Saving requires persistent storage.
+            </div>
+        {/if}
         <MovedBanner />
         <!-- The page head: a section page's PageHeader moves in here from 768px (see PageHeader), so every module's
              tabs, actions and views sit in the same place with the same insets, and stay in view while the page scrolls. -->

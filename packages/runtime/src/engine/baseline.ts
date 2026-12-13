@@ -187,9 +187,9 @@ export async function installBaselineWith(
                     downloaded_head_version: eb.fn('max', ['downloaded_head_version', eb.val(manifest.throughVersion)]),
                     projected_head_version: eb.fn('max', ['projected_head_version', eb.val(manifest.throughVersion)]),
                 }))).execute();
+                await markProjectionsCurrentWith({ ...deps, db: tx }, scope);
             });
             await deps.registry.loadDynamic(scope);
-            await markProjectionsCurrentWith(deps, scope);
             deps.onChange?.({ kind: 'rebuild', scope });
         } finally {
             await sql`DROP TABLE IF EXISTS temp.checkpoint_stage`.execute(deps.db);
@@ -251,9 +251,9 @@ export async function loadArchivedHistoryWith(
                 await rebuildProjectionStateInTx(tx, scope, deps);
                 await rebuildCheckpointVersions(tx, scope);
                 await markHistoryIndexStale((query) => query.execute(tx), scope);
+                await markProjectionsCurrentWith({ ...deps, db: tx }, scope);
             });
             await deps.registry.loadDynamic(scope);
-            await markProjectionsCurrentWith(deps, scope);
             deps.onChange?.({ kind: 'rebuild', scope });
         } finally {
             await sql`DROP TABLE IF EXISTS temp.archived_history_stage`.execute(deps.db);

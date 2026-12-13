@@ -188,10 +188,10 @@ export async function clearProjectionsWith(
             .where('tenant_id', '=', scope.tenantId)
             .where('log_id', '=', scope.logId)
             .execute();
+        await forgetProjectionsWith({ db: tx }, scope);
     });
     deps.registry.clearDynamic();
     deps.onClearEventCache?.();
-    await forgetProjectionsWith(deps, scope);
 }
 
 export async function deleteLogDataWith(
@@ -259,15 +259,29 @@ async function fillsDeferredReplay(
 }
 
 async function acknowledgesProjectedEvents(
-    deps: Pick<MaterializerDeps, 'db'>,
+    db: Transaction<Database>,
     scope: MaterializerScope,
     events: readonly StoredEvent[],
     existing: ReadonlyArray<{ id: string; log_version: number | null }>,
 ): Promise<boolean> {
     if (events.length === 0 || existing.length !== events.length) return false;
     if (existing.some((row) => row.log_version !== null)) return false;
+    // Once acknowledged, these events move behind all pending edits. Only skip
+    // projection when the acknowledgement is a prefix of each entity's edits.
+    const reordersPending = await sql`
+        SELECT 1 FROM raw_events AS acknowledged
+        JOIN raw_events AS earlier ON earlier.tenant_id = acknowledged.tenant_id
+            AND earlier.log_id = acknowledged.log_id AND earlier.entity_id = acknowledged.entity_id
+            AND earlier.local_sequence < acknowledged.local_sequence
+        WHERE acknowledged.tenant_id = ${scope.tenantId} AND acknowledged.log_id = ${scope.logId}
+            AND acknowledged.id IN (SELECT value FROM json_each(${JSON.stringify(events.map(event => event.id))}))
+            AND earlier.log_version IS NULL AND earlier.projection_state = 'effective'
+            AND earlier.id NOT IN (SELECT value FROM json_each(${JSON.stringify(events.map(event => event.id))}))
+        LIMIT 1
+    `.execute(db);
+    if (reordersPending.rows.length > 0) return false;
     if (events.some((event, index) => event.type === 'EVENT_TOMBSTONED' || event.version !== events[0]!.version + index)) return false;
-    const progress = await deps.db.selectFrom('log_sync_state').select('projected_head_version')
+    const progress = await db.selectFrom('log_sync_state').select('projected_head_version')
         .where('tenant_id', '=', scope.tenantId).where('log_id', '=', scope.logId).executeTakeFirst();
     return (progress?.projected_head_version ?? 0) === events[0]!.version - 1;
 }
@@ -329,14 +343,7 @@ export async function ingestStoredEventsWith(
         pending = pending.filter((event) => event.version > coveredThrough);
     }
 
-    const existingRows = await deps.db.selectFrom('raw_events')
-        .select(['id', 'log_version'])
-        .where('tenant_id', '=', scope.tenantId)
-        .where('log_id', '=', scope.logId)
-        .where('id', 'in', pending.map((event) => event.id))
-        .execute();
-    const existingIds = new Set(existingRows.map((row) => row.id));
-    const uncachedEvents = pending.filter((event) => !existingIds.has(event.id));
+    let newCount = 0;
 
     const affectedEntityIds = new Set<string>();
     const hasDdl = pending.some(
@@ -345,10 +352,13 @@ export async function ingestStoredEventsWith(
         || (await schemaTombstoneIds(deps.db, scope, pending)).size > 0
         || await undoesReplayDirective(deps, scope, pending)
         || await fillsDeferredReplay(deps, scope);
-    const projectionCurrent = !hasDdl && await acknowledgesProjectedEvents(deps, scope, pending, existingRows);
-
     if (pending.length > 0) {
         await deps.db.transaction().execute(async (tx) => {
+            const existing = await tx.selectFrom('raw_events').select(['id', 'log_version'])
+                .where('tenant_id', '=', scope.tenantId).where('log_id', '=', scope.logId)
+                .where('id', 'in', pending.map(event => event.id)).execute();
+            newCount = pending.length - existing.length;
+            const projectionCurrent = !hasDdl && await acknowledgesProjectedEvents(tx, scope, pending, existing);
             for (let offset = 0; offset < pending.length;) {
                 const candidate = pending.slice(offset, offset + EVENT_WRITE_BATCH_SIZE);
                 const tombstoneIndex = candidate.findIndex((event) => event.type === 'EVENT_TOMBSTONED');
@@ -377,6 +387,7 @@ export async function ingestStoredEventsWith(
                 pending,
                 deps.approvedEventPrefixes ? { eventPrefixes: deps.approvedEventPrefixes, dynamicEntities: deps.dynamicEntities } : undefined,
             );
+            if (hasDdl) await forgetProjectionsWith({ db: tx }, scope);
             if (!hasDdl) {
                 await writeEntityVersions(tx, scope, pending);
                 await recordIngestedProgress(tx, scope, pending.map((event) => event.version));
@@ -387,15 +398,13 @@ export async function ingestStoredEventsWith(
 
     if (hasDdl) {
         await (deps.rebuildReadModel ? deps.rebuildReadModel(scope) : rebuildReadModelWith(deps, scope));
-        if (deps.updateVersionsFromEvents) {
-            await deps.updateVersionsFromEvents(scope, pending);
-        } else {
-            await deps.db.transaction().execute((tx) => writeEntityVersions(tx, scope, pending));
-        }
-        await recordIngestedProgress(deps.db, scope, pending.map((event) => event.version));
+        await deps.db.transaction().execute(async tx => {
+            await writeEntityVersions(tx, scope, pending);
+            await recordIngestedProgress(tx, scope, pending.map(event => event.version));
+        });
     }
 
-    return { hasNewEvents: uncachedEvents.length > 0, newCount: uncachedEvents.length };
+    return { hasNewEvents: newCount > 0, newCount };
 }
 
 export async function replaceAllStoredEventsWith(

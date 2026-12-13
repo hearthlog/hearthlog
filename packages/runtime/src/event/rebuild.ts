@@ -26,9 +26,9 @@ export async function rebuildIfSchemaChanged(): Promise<boolean> {
     }, { currentVersion: SCHEMA_VERSION });
 }
 
-export async function rebuildReadModel(options: { includePendingDdl?: boolean } = {}): Promise<void> {
+export async function rebuildReadModel(options: { includePendingDdl?: boolean } = {}, scope?: Pick<ActiveContext, 'tenantId' | 'logId'>): Promise<void> {
     return withTiming('rebuild', 'rebuildReadModel', async () => {
-        const context = await requireActiveContext();
+        const context = scope ?? await requireActiveContext();
         await rebuildReadModelWith(createBrowserMaterializerDeps(), context, options);
     }, { entityCount: Object.keys(entityRegistry).length });
 }

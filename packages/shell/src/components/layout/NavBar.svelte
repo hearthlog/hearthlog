@@ -26,6 +26,7 @@
     import DataPlaceholder from '@hearthlog/ui/components/data/DataPlaceholder.svelte';
     import AccountMenu from "./AccountMenu.svelte";
     import { buildNavigation, type NavChild } from "@hearthlog/contracts/features/navigation";
+    import { commandStorageError } from '@hearthlog/ui/state/commands.js';
     import { attention } from "@hearthlog/runtime/store/attention.svelte.js";
     import { events } from "@hearthlog/runtime/store/events.svelte.js";
     import { tenant } from "@hearthlog/contracts/tenant/config";
@@ -187,6 +188,9 @@
         // Never report "Synced" before local data is ready.
         if (!dataReady && localStorePhase !== "failed") {
             return { label: "Loading…", description: "Opening local data", tone: "neutral" as const };
+        }
+        if ($commandStorageError && localStorePhase === 'ready') {
+            return { label: 'Read only', description: $commandStorageError, tone: 'warning' as const };
         }
         return describeAppDataState({
             localStorePhase,

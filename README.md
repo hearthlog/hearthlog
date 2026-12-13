@@ -10,9 +10,11 @@ such as finance, invoices, and photos are modules, published as their own packag
 
 ## What it does
 
-- **Offline first.** The browser keeps the full event history and the read models in SQLite
-  (WebAssembly, in the browser's private file system). Every page works offline, and changes wait
-  in a durable outbox until the network returns.
+- **Offline first.** The browser keeps cached event history and read models in SQLite
+  (WebAssembly, in the browser's private file system). With persistent storage available, changes wait
+  in a durable outbox until the network returns. If storage falls back to memory, the app allows browsing
+  and disables local saves. Offline edits record the Ledger entity versions they were based on so sync
+  can surface conflicting edits after reconnecting.
 - **Event sourced.** Commands validate and append immutable events, and projections turn them into
   queryable tables. Nothing is edited in place, so history, authorship, and forks of a log are
   always available.

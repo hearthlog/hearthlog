@@ -37,28 +37,30 @@ function fingerprintKey(scope: MaterializerScope): string {
 }
 
 export async function markProjectionsCurrentWith(
-    deps: Pick<MaterializerDeps, 'kv' | 'approvedTables' | 'enabledFeatures' | 'dynamicEntities'>,
+    deps: Pick<MaterializerDeps, 'db' | 'approvedTables' | 'enabledFeatures' | 'dynamicEntities'>,
     scope: MaterializerScope,
 ): Promise<void> {
-    await deps.kv.set(
-        fingerprintKey(scope),
-        projectionFingerprintFor(deps.approvedTables, deps.enabledFeatures, deps.dynamicEntities),
-    );
+    const key = fingerprintKey(scope);
+    const value = projectionFingerprintFor(deps.approvedTables, deps.enabledFeatures, deps.dynamicEntities);
+    await deps.db.insertInto('schema_meta').values({ key, value })
+        .onConflict(oc => oc.column('key').doUpdateSet({ value })).execute();
 }
 
 export async function forgetProjectionsWith(
-    deps: Pick<MaterializerDeps, 'kv'>,
+    deps: Pick<MaterializerDeps, 'db'>,
     scope: MaterializerScope,
 ): Promise<void> {
-    await deps.kv.del(fingerprintKey(scope));
+    await deps.db.deleteFrom('schema_meta').where('key', '=', fingerprintKey(scope)).execute();
 }
 
 export async function projectionsCurrentWith(
-    deps: Pick<MaterializerDeps, 'db' | 'kv' | 'approvedTables' | 'enabledFeatures' | 'dynamicEntities'>,
+    deps: Pick<MaterializerDeps, 'db' | 'approvedTables' | 'enabledFeatures' | 'dynamicEntities'>,
     scope: MaterializerScope,
 ): Promise<boolean> {
     const expected = projectionFingerprintFor(deps.approvedTables, deps.enabledFeatures, deps.dynamicEntities);
-    if (await deps.kv.get<string>(fingerprintKey(scope)) !== expected) return false;
+    const fingerprint = await deps.db.selectFrom('schema_meta').select('value')
+        .where('key', '=', fingerprintKey(scope)).executeTakeFirst();
+    if (fingerprint?.value !== expected) return false;
     const progress = await deps.db
         .selectFrom('log_sync_state')
         .select(['downloaded_head_version', 'projected_head_version'])
@@ -152,17 +154,12 @@ export async function rebuildReadModelWith(
     options: { includePendingDdl?: boolean } = {},
 ): Promise<void> {
     deps.log?.info?.('[Event] Starting read model rebuild');
-    await deps.db.transaction().execute((tx) => rebuildProjectionStateInTx(tx, scope, deps, options.includePendingDdl));
+    await deps.db.transaction().execute(async (tx) => {
+        await rebuildProjectionStateInTx(tx, scope, deps, options.includePendingDdl);
+        await rebuildVersionCacheWith(tx, scope);
+        await markProjectionsCurrentWith({ ...deps, db: tx }, scope);
+    });
     await deps.registry.loadDynamic(scope);
-
-    deps.log?.info?.('[Event] Rebuilding entity version cache');
-    if (deps.rebuildVersionCache) {
-        await deps.rebuildVersionCache(scope);
-    } else {
-        await rebuildVersionCacheWith(deps.db, scope);
-    }
-
-    await markProjectionsCurrentWith(deps, scope);
     deps.onChange?.({ kind: 'rebuild', scope });
     deps.log?.info?.('[Event] Read model rebuild completed successfully');
 }
@@ -194,7 +191,9 @@ export async function rebuildIfSchemaChangedWith(
 
         if (storedVersion === SCHEMA_VERSION && tablesUnchanged && stale.length === 0) {
             deps.log?.info?.('[Event] Schema version unchanged, skipping rebuild');
-            return false;
+            if (await projectionsCurrentWith(deps, scope)) return false;
+            await rebuildReadModelWith(deps, scope);
+            return true;
         }
 
         deps.log?.info?.(

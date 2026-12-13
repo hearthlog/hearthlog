@@ -14,7 +14,6 @@ import { del as delKv, get as getKv, set as setKv } from '../db/kv.js';
 import { loadDynamicEntityTypes } from './dynamic-entities.js';
 import { clearDynamicRegistry, entityRegistry, getAllEntityTables } from './registry.js';
 import { getLedgerClient } from '../ledger/client.js';
-import { versionTracker } from '../ledger/version-tracker-singleton.js';
 import { postTabChange, SCHEMA_LOCK_NAME, withTabLock } from '../store/tab-coordination.js';
 import type { EntityRegistryAdapter, MaterializerDeps, MaterializerScope } from '../engine/types.js';
 
@@ -79,12 +78,6 @@ export function createBrowserMaterializerDeps(hooks: BrowserDepsHooks = {}): Mat
         },
         getLedgerClient() {
             return getLedgerClient();
-        },
-        async rebuildVersionCache(): Promise<void> {
-            await versionTracker.rebuildVersionCache();
-        },
-        async updateVersionsFromEvents(_scope: MaterializerScope, events): Promise<void> {
-            await versionTracker.updateVersionsFromEvents([...events]);
         },
         async verifyScopeUnchanged(scope: MaterializerScope): Promise<void> {
             const active = await requireActiveContext();

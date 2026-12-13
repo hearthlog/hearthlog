@@ -1,3 +1,7 @@
+import { commandStorageError } from '@hearthlog/ui/state/commands.js';
+
+export const VOLATILE_STORAGE_MESSAGE = 'Local storage is unavailable. Reopen this workspace with persistent storage to save changes.';
+
 export type LocalStorePhase = 'booting' | 'ready' | 'degraded' | 'failed';
 
 export interface LocalStoreStatus {
@@ -23,6 +27,7 @@ export const localStoreStatus = $state<LocalStoreStatus>({
 
 export function setLocalStoreStorage(storageType: string | null): void {
     localStoreStatus.storageType = storageType;
+    commandStorageError.set(storageType === 'memory' && import.meta.env.VITE_E2E !== '1' ? VOLATILE_STORAGE_MESSAGE : null);
 }
 
 export function markLocalStoreBooting(): void {
