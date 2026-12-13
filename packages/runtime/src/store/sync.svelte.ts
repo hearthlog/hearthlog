@@ -30,7 +30,6 @@ import {
     AccessSessionExpiredError,
     requestAccessReauthentication,
 } from '../access/session.js';
-import { versionTracker } from '../ledger/version-tracker-singleton.js';
 import { notifyEventsChanged } from './events.svelte.js';
 import { markWorkspaceMoved, movedDestination, movedWorkspace } from './moved.svelte.js';
 import { get as getKv, del as delKv } from '../db/kv.js';
@@ -92,6 +91,14 @@ import { ensureHistoryIndex } from '../history/action-index.js';
 const UPLOAD_DEBOUNCE_MS = 100;
 const REALTIME_INVALIDATION_DEBOUNCE_MS = 150;
 const REALTIME_HEALTH_RECOVERY_MS = 5_000;
+
+/** Background work that must not compete with the first page's queries: run it once the browser is idle. */
+function whenIdle(task: () => void): void {
+    const idle = (globalThis as { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number })
+        .requestIdleCallback;
+    if (idle) idle(task, { timeout: 5_000 });
+    else setTimeout(task, 0);
+}
 
 export type SyncLogType =
     | 'upload'
@@ -583,6 +590,33 @@ async function localDirectivesBlockBaseline(context: { tenantId: string; logId: 
 const MAINTENANCE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const maintenanceCheckedAt = new Map<string, number>();
 
+/** Kept in `schema_meta` too, so a reload within the hour does not ask again. */
+function maintenanceCheckKey(context: { tenantId: string; logId: string }): string {
+    return `maintenance-checked:${context.tenantId}:${context.logId}`;
+}
+
+async function lastMaintenanceCheck(context: { tenantId: string; logId: string }): Promise<number> {
+    const remembered = maintenanceCheckedAt.get(context.logId);
+    if (remembered !== undefined) return remembered;
+    const stored = await db.selectFrom('schema_meta').select('value')
+        .where('key', '=', maintenanceCheckKey(context)).executeTakeFirst();
+    const checkedAt = Number(stored?.value ?? 0) || 0;
+    maintenanceCheckedAt.set(context.logId, checkedAt);
+    return checkedAt;
+}
+
+async function recordMaintenanceCheck(context: { tenantId: string; logId: string }): Promise<void> {
+    const now = Date.now();
+    maintenanceCheckedAt.set(context.logId, now);
+    const value = String(now);
+    await db.insertInto('schema_meta').values({ key: maintenanceCheckKey(context), value })
+        .onConflict((conflict) => conflict.column('key').doUpdateSet({ value })).execute();
+}
+
+async function maintenanceDue(context: { tenantId: string; logId: string }, cursor: number): Promise<boolean> {
+    return cursor === 0 || Date.now() - await lastMaintenanceCheck(context) >= MAINTENANCE_CHECK_INTERVAL_MS;
+}
+
 async function download(options: { checkMaintenance?: boolean } = {}): Promise<number> {
     return withTiming('sync', 'download', async () => {
         const logId = await ensureSelectedContext();
@@ -593,12 +627,11 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         if (firstOfLaunch) launch.note({ logVersionAtStart: cursor });
         // A new device, a socket sent back to HTTP (possibly below an archived prefix), or an hour since the last
         // look: only then does a download ask whether a newer snapshot exists.
-        const due = options.checkMaintenance || cursor === 0
-            || Date.now() - (maintenanceCheckedAt.get(logId) ?? 0) >= MAINTENANCE_CHECK_INTERVAL_MS;
+        const due = options.checkMaintenance || await maintenanceDue(context, cursor);
         await assertActiveScope(context);
         const maintenance = due ? await getLedgerClient().getLogMaintenance(logId) : null;
         await assertActiveScope(context);
-        if (due) maintenanceCheckedAt.set(logId, Date.now());
+        if (due) await recordMaintenanceCheck(context);
         let installedBaseline = false;
         const checkpoint = maintenance?.checkpoint;
         // Adopt a newer snapshot even when this device is already caught up, so its accepted prefix shrinks to the
@@ -620,11 +653,23 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         let downloaded = 0;
         const downloadedTypes = new Set<string>();
         const pagesStarted = performance.now();
+        // While a full page is projected, the next one is already on its way; it is used only when projection ended
+        // exactly where the prefetch started.
+        let prefetched: { after: number; page: Promise<StoredEvent[]> } | null = null;
         while (true) {
             await assertActiveScope(context);
-            const storedEvents = await getLedgerClient().getEventPage(logId, cursor, 512);
+            const storedEvents: StoredEvent[] = prefetched?.after === cursor
+                ? await prefetched.page
+                : await getLedgerClient().getEventPage(logId, cursor, 512);
+            prefetched = null;
             await assertActiveScope(context);
             if (storedEvents.length === 0) break;
+            if (storedEvents.length === 512) {
+                const after: number = storedEvents.at(-1)!.version;
+                const page = getLedgerClient().getEventPage(logId, after, 512);
+                void page.catch(() => undefined);
+                prefetched = { after, page };
+            }
             await handleIncomingStoredEvents(storedEvents, {}, context);
             const next = await getLocalHeadVersion(context);
             if (next <= cursor) throw new Error('Ledger download did not fill the next event-log position');
@@ -647,8 +692,8 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         // A large catch-up changes table sizes the most; give the planner current statistics.
         if (installedBaseline || downloaded >= LARGE_DOWNLOAD_EVENTS) await refreshQueryStatistics();
         // Build Log history's index in the background, so opening the panel does not wait for it.
-        void ensureHistoryIndex((query) => query.execute(db), context)
-            .catch((error) => console.warn('[Sync] Could not prepare Log history', error));
+        whenIdle(() => void ensureHistoryIndex((query) => query.execute(db), context)
+            .catch((error) => console.warn('[Sync] Could not prepare Log history', error)));
         if (downloaded === 0 && !installedBaseline) return 0;
         await addSyncLogEntry('download', installedBaseline ? `Loaded snapshot and ${downloaded} events` : `Downloaded ${downloaded} events`, `Through version ${cursor}`);
         // A snapshot replaces the read model wholesale; otherwise only pages showing what arrived refresh.
@@ -661,9 +706,18 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
 
 async function currentVersionsFor(events: PendingBatchEvent[]): Promise<Map<string, number>> {
     const versions = new Map<string, number>();
-    for (const entityId of new Set(events.map((event) => event.entityId))) {
-        const version = await versionTracker.getCurrentVersion(entityId);
-        if (version !== null) versions.set(entityId, version);
+    const entityIds = [...new Set(events.map((event) => event.entityId))];
+    if (entityIds.length === 0) return versions;
+    const context = await requireActiveContext();
+    // One read per chunk instead of one per entity; SQLite's default variable limit is far above the chunk.
+    for (let start = 0; start < entityIds.length; start += 500) {
+        const rows = await db.selectFrom('entity_versions')
+            .select(['entity_id', 'current_version'])
+            .where('tenant_id', '=', context.tenantId)
+            .where('log_id', '=', context.logId)
+            .where('entity_id', 'in', entityIds.slice(start, start + 500))
+            .execute();
+        for (const row of rows) if (row.current_version !== null) versions.set(row.entity_id, row.current_version);
     }
     return versions;
 }
@@ -993,6 +1047,7 @@ function enqueueRealtimeEvent(storedEvent: StoredEvent): void {
 }
 
 async function handleRealtimeReady(headVersion: number): Promise<void> {
+    awaitingWarmReady = false;
     const localHead = await getLocalHeadVersion();
     if (localHead < headVersion) {
         await resynchronizeRealtime(headVersion, 'gap_too_large');
@@ -1087,11 +1142,26 @@ async function openRealtime(catchUpScope: string | null = null): Promise<void> {
         // A completed coordinator catch-up already supplies this scope's cursor.
         // Ordered socket replay covers the connection gap; oversized gaps still
         // return to HTTP through resynchronizeRealtime.
-        if (catchUpScope !== scopeKey(await requireActiveContext())) await download();
+        const scope = scopeKey(await requireActiveContext());
+        const warm = warmSocketScope === scope;
+        warmSocketScope = null;
+        if (catchUpScope !== scope && !warm) await download();
         await getLedgerClient().getWorkspaceRestoreSupport();
         // The lease may have been given up while this was waiting on the network.
         if (generation !== realtimeGeneration) return;
-        await connectRealtime(logId, generation);
+        if (!warm) {
+            await connectRealtime(logId, generation);
+            return;
+        }
+        // Nothing was downloaded: until the socket reports ready, any failure falls back to HTTP at once.
+        awaitingWarmReady = true;
+        try {
+            await connectRealtime(logId, generation);
+        } catch (error) {
+            awaitingWarmReady = false;
+            await download();
+            throw error;
+        }
     })();
     try {
         await openingRealtime;
@@ -1117,6 +1187,7 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
     });
     socket.on('error', (error: Error) => {
         realtimeHealthy = false;
+        fallBackFromWarmSocket();
         syncStatus.isLedgerReachable = false;
         void addSyncLogEntry('ws_error', 'WebSocket error', error.message);
         probeAccessAfterRealtimeFailure();
@@ -1124,6 +1195,7 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
     });
     socket.on('close', () => {
         realtimeHealthy = false;
+        fallBackFromWarmSocket();
         void addSyncLogEntry('ws_close', 'WebSocket disconnected');
         if (!realtimeStopRequested) {
             probeAccessAfterRealtimeFailure();
@@ -1152,6 +1224,32 @@ async function closeSocket(): Promise<void> {
     realtimeStopRequested = false;
 }
 
+/** The scope whose launch catch-up was left to the socket's replay; `openRealtime` skips its download for it. */
+let warmSocketScope: string | null = null;
+/** A warm start's socket has not reported ready yet: nothing has been downloaded this launch. */
+let awaitingWarmReady = false;
+
+/**
+ * At launch, a device that already holds the log can catch up through the socket alone: it opens at the local
+ * cursor, replays what is missing in order and reports ready, and falls back to HTTP when the gap is too large. That
+ * saves the event-page request before the socket opens. Not when realtime is off, the device holds nothing yet, a
+ * snapshot check is due, or saves wait to upload (their acknowledgement wants the log caught up first).
+ */
+async function catchUpOverSocket(trigger: SyncTrigger, context: ActiveContext): Promise<boolean> {
+    if (trigger !== 'startup' || !loadLedgerConfig().enableRealtime || !syncStatus.isOnline || !pageVisible()) return false;
+    if (eventSocket || realtimeHealthy) return false;
+    const cursor = await getLocalHeadVersion(context);
+    if (cursor === 0 || await maintenanceDue(context, cursor)) return false;
+    return await getPendingCount() === 0;
+}
+
+/** The socket failed before a warm start's replay finished: catch up over HTTP now, not after the recovery delay. */
+function fallBackFromWarmSocket(): void {
+    if (!awaitingWarmReady) return;
+    awaitingWarmReady = false;
+    void runSyncCoordinator('ws_error').catch(setSyncError);
+}
+
 export async function sync(trigger: SyncTrigger = 'manual'): Promise<void> {
     if (synchronizationSuspended || logTransitionActive) return;
     if (syncInProgress) {
@@ -1170,7 +1268,8 @@ export async function sync(trigger: SyncTrigger = 'manual'): Promise<void> {
                     // One cycle per log across tabs: a tab that waits its turn
                     // finds the earlier cycle's downloads and uploads done.
                     await withTabLock(syncCycleLockName(context), async () => {
-                        if (!realtimeHealthy || !eventSocket?.isReady()) await download();
+                        if (await catchUpOverSocket(trigger, context)) warmSocketScope = scopeKey(context);
+                        else if (!realtimeHealthy || !eventSocket?.isReady()) await download();
                         if (syncStatus.isOnline) await drainDurableOutbox();
                         syncStatus.lastSyncedAt = new Date();
                         syncStatus.hasCompletedSync = true;

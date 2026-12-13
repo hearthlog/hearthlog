@@ -1,7 +1,7 @@
 # Startup and navigation performance plan
 
-Status: phases 1, 2 and the core part of phase 3 committed, phase 4 implemented (not committed), on `perf/warm-start` (stacked on `fix/jst-offline-sync-integrity`), not pushed. Phase 3's module
-part and phases 5–6 not started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
+Status: phases 1, 2, 4 and the core part of phase 3 committed, phase 5 implemented (not committed), on `perf/warm-start` (stacked on `fix/jst-offline-sync-integrity`), not pushed. Phase 3's module
+part and phase 6 not started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
 Performance dashboard show the effect after release.
 
 Date: 2026-12-13.
@@ -131,13 +131,26 @@ Checked in the browser on the e2e build: going back to the entity list shows its
 
 ## Phase 5: warm sync
 
-- Persist the maintenance check time in `log_sync_state`.
-- Cache restore support per session, or carry it in session capabilities.
-- Warm start with a cursor: connect the socket from the cursor and skip the first HTTP download; ordered replay and
-  `resynchronizeRealtime` cover gaps. The convergence suite guards contiguous cursor advancement.
-- Prefetch the next event page while projecting the current one.
-- `currentVersionsFor`: one `IN` query instead of one lookup per entity.
-- Start the history index build and planner maintenance when idle.
+Implemented on `perf/warm-start`, not committed. All in `store/sync.svelte.ts`.
+
+- **Maintenance check remembered across reloads.** The hourly snapshot check time is kept in `schema_meta`
+  (`maintenance-checked:<tenant>:<log>`), not only in memory, so a reload within the hour skips the
+  `getLogMaintenance` request. (`schema_meta` rather than `log_sync_state`: no schema change.)
+- **Restore support:** already asked once per client session (`capabilitiesChecked` in the HTTP client); nothing to do.
+- **Warm start over the socket.** At launch (`startup` trigger), a device that already holds the log, has nothing
+  waiting to upload, is online and visible, has realtime on and no snapshot check due, skips the HTTP download. The
+  socket opens at the local cursor, replays what is missing in order and reports ready; a large gap still goes back to
+  HTTP through `resynchronizeRealtime`. If the socket errors or closes before it is ready, a catch-up over HTTP starts
+  at once instead of after the 5 s recovery delay. Every other case keeps the download first.
+- **Prefetch.** While a full 512-event page is projected, the next page is already requested; it is used only when
+  projection ended exactly where it starts.
+- **Version lookups.** `currentVersionsFor` reads `entity_versions` with one `IN` query per 500 entities instead of
+  one query per entity.
+- **History index when idle.** `ensureHistoryIndex` after a sync waits for `requestIdleCallback` (at most 5 s), so it
+  does not compete with the first page's queries. Planner statistics already moved to idle time in phase 1.
+
+The convergence suite covers both warm-start paths (caught up over the socket with no event-page request; fallback to
+HTTP when the socket closes before ready); the existing gap-too-large case covers prefetch.
 
 Batched acknowledgement is not repeated here: deliveries 2 and 5 of the sync plan already made it one transaction and
 added `append-batch-v1`.
