@@ -73,7 +73,7 @@ import {
     withExclusiveSyncLock,
     type SyncTrigger,
 } from './sync-coordinator.js';
-import { SYNC_INVALIDATION_TARGETS } from './sync-invalidation.js';
+import { refreshTargetsFor } from './sync-invalidation.js';
 import { describeClashes, findClashes, type EntityClash } from './conflict-merge.js';
 import {
     holdTabLock,
@@ -309,18 +309,37 @@ export async function getSyncLogCount(): Promise<number> {
     return Number(result?.count ?? 0);
 }
 
-function announceChange(kind: TabChangeKind): void {
+/** `eventTypes`: what a commit or ingest applied; left out, receivers refresh every page. */
+function announceChange(kind: TabChangeKind, eventTypes?: Iterable<string>): void {
+    const types = eventTypes ? [...new Set(eventTypes)] : undefined;
     void requireActiveContext()
-        .then((context) => postTabChange({ kind, tenantId: context.tenantId, logId: context.logId }))
+        .then((context) => postTabChange({
+            kind, tenantId: context.tenantId, logId: context.logId, ...(types ? { eventTypes: types } : {}),
+        }))
         .catch(() => undefined);
 }
 
 let remoteChangePending = false;
 
+/** Event types applied since the last refresh, or 'all' once anything needs every page refreshed. */
+let pendingRefresh: Set<string> | 'all' = new Set();
+
+/** Record what the next refresh must cover. Every schedule or flush of the refresh queue follows a call to this. */
+function markRefresh(eventTypes: Iterable<string> | 'all'): void {
+    if (pendingRefresh === 'all') return;
+    if (eventTypes === 'all') {
+        pendingRefresh = 'all';
+        return;
+    }
+    for (const type of eventTypes) pendingRefresh.add(type);
+}
+
 const syncRefreshQueue = new CoalescedTaskQueue(async () => {
+    const pending = pendingRefresh;
+    pendingRefresh = new Set();
     await updatePendingCount();
     try {
-        await invalidateViews();
+        await invalidateViews(refreshTargetsFor(pending));
     } finally {
         notifyEventsChanged({ routesInvalidated: true });
     }
@@ -339,6 +358,7 @@ async function handleTabChange(change: TabChange): Promise<void> {
         // The registry of runtime-defined entities lives in memory per tab.
         await loadDynamicEntityTypes();
     }
+    markRefresh(change.kind === 'rebuild' || change.kind === 'schema' || !change.eventTypes ? 'all' : change.eventTypes);
     if (!pageVisible()) {
         remoteChangePending = true;
         return;
@@ -352,12 +372,12 @@ if (typeof window !== 'undefined') {
     });
 }
 
-async function invalidateViews(): Promise<void> {
+async function invalidateViews(targets: readonly string[]): Promise<void> {
     await withTiming('ui', 'invalidateTargets', async () => {
-        announceInvalidation(SYNC_INVALIDATION_TARGETS);
-        await Promise.all(SYNC_INVALIDATION_TARGETS.map((target) => invalidate(target)));
+        announceInvalidation(targets);
+        await Promise.all(targets.map((target) => invalidate(target)));
         await waitForPageUpdates();
-    }, { ...measurementMetadata(), kind: 'refresh', baselineMetric: 'invalidationCost', route: typeof location === 'undefined' ? '' : location.pathname, targetCount: SYNC_INVALIDATION_TARGETS.length });
+    }, { ...measurementMetadata(), kind: 'refresh', baselineMetric: 'invalidationCost', route: typeof location === 'undefined' ? '' : location.pathname, targetCount: targets.length });
 }
 
 function scheduleRealtimeInvalidation(): void {
@@ -526,6 +546,7 @@ export async function loadStoredLogSnapshot(
     await activateCurrentReadTarget();
     syncStatus.lastSyncedAt = storedEvents.length > 0 ? new Date() : null;
     await updatePendingCount();
+    markRefresh('all');
     await syncRefreshQueue.flush();
     clearSyncError();
 }
@@ -595,6 +616,7 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
             }
         }
         let downloaded = 0;
+        const downloadedTypes = new Set<string>();
         const pagesStarted = performance.now();
         while (true) {
             await assertActiveScope(context);
@@ -606,6 +628,7 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
             if (next <= cursor) throw new Error('Ledger download did not fill the next event-log position');
             cursor = next;
             downloaded += storedEvents.length;
+            for (const event of storedEvents) downloadedTypes.add(event.type);
             eventSocket?.acknowledge(cursor);
             if (storedEvents.length < 512) break;
         }
@@ -626,8 +649,10 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
             .catch((error) => console.warn('[Sync] Could not prepare Log history', error));
         if (downloaded === 0 && !installedBaseline) return 0;
         await addSyncLogEntry('download', installedBaseline ? `Loaded snapshot and ${downloaded} events` : `Downloaded ${downloaded} events`, `Through version ${cursor}`);
+        // A snapshot replaces the read model wholesale; otherwise only pages showing what arrived refresh.
+        markRefresh(installedBaseline ? 'all' : downloadedTypes);
         await syncRefreshQueue.flush();
-        announceChange('ingest');
+        announceChange('ingest', installedBaseline ? undefined : downloadedTypes);
         return downloaded;
     });
 }
@@ -746,7 +771,7 @@ async function executeOperation(context: ActiveContext, operation: DurableOperat
         eventSocket?.acknowledge(through);
         if (through < response.newVersion) await download();
         await addSyncLogEntry('upload', `Uploaded ${response.events.length} events`, `requestId: ${operation.requestId}`);
-        announceChange('ingest');
+        announceChange('ingest', response.events.map((event) => event.type));
         return 'synced';
     } catch (error) {
         await assertActiveScope(context);
@@ -938,8 +963,10 @@ async function handleRealtimeEvents(): Promise<void> {
         await addSyncLogEntry('ws_receive', batch.length === 1
             ? `Received event v${last.version}: ${last.type}`
             : `Received ${batch.length} events through v${last.version}`);
+        const types = batch.map((event) => event.type);
+        markRefresh(types);
         scheduleRealtimeInvalidation();
-        announceChange('ingest');
+        announceChange('ingest', types);
     } catch (error) {
         restartRealtimeAfterFailure(socket);
         await addSyncLogEntry('error', 'Failed to process WebSocket event', error instanceof Error ? error.message : String(error));
@@ -1218,10 +1245,11 @@ export async function runSyncCoordinator(trigger: SyncTrigger): Promise<void> {
     }
 }
 
-export function signalLocalChange(): void {
+/** `eventTypes`: what was committed, so other tabs refresh only pages showing it; left out, they refresh all. */
+export function signalLocalChange(eventTypes?: Iterable<string>): void {
     notifyEventsChanged();
     void updatePendingCount();
-    announceChange('commit');
+    announceChange('commit', eventTypes);
     if (import.meta.env.VITE_E2E === '1') return;
     if (synchronizationSuspended || typeof window === 'undefined' || !syncStatus.isOnline) return;
     if (uploadDebounceTimeout) clearTimeout(uploadDebounceTimeout);
@@ -1231,7 +1259,7 @@ export function signalLocalChange(): void {
     }, UPLOAD_DEBOUNCE_MS);
 }
 
-onLocalCommandCommitted(() => signalLocalChange());
+onLocalCommandCommitted((_result, events) => signalLocalChange(events.map((event) => event.type)));
 
 export async function startRealtime(): Promise<void> {
     await initializeRealtime();

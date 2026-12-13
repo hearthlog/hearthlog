@@ -205,6 +205,8 @@ export async function loadEntityDefinitions(modules: readonly LoadedModule[]): P
 export function renderCatalog(modules: readonly LoadedModule[], entityDefinitions: readonly unknown[]): string {
     const features = modules.flatMap(({ manifest }) => manifest.features.map((feature) => ({ module: manifest.id, ...feature })));
     const refreshKeys = modules.flatMap(({ manifest }) => manifest.refreshKeys ?? []);
+    const refreshScopes = modules.flatMap(({ manifest }) => manifest.refreshKeys?.length
+        ? [{ module: manifest.id, keys: manifest.refreshKeys }] : []);
     const ids = features.map((feature) => JSON.stringify(feature.id));
     const sections = modules.flatMap(({ manifest }) => manifest.section ? [manifest.section] : []);
     const routes = modules.flatMap(({ manifest }) => manifest.routes.map((route) => ({
@@ -235,6 +237,9 @@ export function renderCatalog(modules: readonly LoadedModule[], entityDefinition
             `${JSON.stringify(features, null, 4)};`,
         "",
         `export const MODULE_REFRESH_KEYS: readonly \`\${string}:\${string}\`[] = ${JSON.stringify(refreshKeys)};`,
+        "",
+        "/** Each module's refresh keys: a change to the module's entities invalidates these and no other module's. */",
+        `export const MODULE_REFRESH_SCOPES: ReadonlyArray<{ module: string; keys: readonly string[] }> = ${JSON.stringify(refreshScopes, null, 4)};`,
         "",
         `export const MODULE_LOCAL_STORES: ReadonlyArray<{ database: string; label: string; fileStore?: string; kinds?: boolean }> = ${JSON.stringify(localStores, null, 4)};`,
         "",

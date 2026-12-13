@@ -1,7 +1,7 @@
 # Startup and navigation performance plan
 
-Status: phase 1 implemented, not committed, on `perf/warm-start` (stacked on `fix/jst-offline-sync-integrity`). Phases 2–6 not
-started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
+Status: phase 1 committed and phase 2 implemented (not committed) on `perf/warm-start` (stacked on `fix/jst-offline-sync-integrity`), not pushed. Phases
+3–6 not started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
 Performance dashboard show the effect after release.
 
 Date: 2026-12-13.
@@ -62,15 +62,29 @@ still repairs), a case that a failed or mismatched session never activates a con
 
 ## Phase 2: refresh only what a batch touched
 
-- Modules map their refresh keys to event prefixes in `hearthlog.module.json`; the core does the same for
-  `CORE_REFRESH_KEYS`.
-- Ingestion and local commits return the event types they applied; `invalidateViews` invalidates the matching keys,
-  and `TabChange` carries them to other tabs.
-- Full invalidation stays for rebuilds, schema changes, restores, log switches, baseline installs, unknown prefixes,
-  and modules without the mapping. Modules opt in one by one.
+Implemented on `perf/warm-start`, not committed.
 
-SvelteKit only reruns loaders of the open page, so the gain is the open page not reloading after an unrelated remote
-batch; it is per page, and it is the base for phase 4.
+- **No manifest change.** A module's pages only read the module's own tables (checked for Finance, Health,
+  Invoices, Gallery and Stash on 2026-12-13), so the generator emits `MODULE_REFRESH_SCOPES` (each module's refresh
+  keys) and the runtime maps an event type to its entity by prefix, the entity to its feature, the feature to its
+  module, and the module to its keys (`refreshTargetsFor` in `store/sync-invalidation.ts`). The core calendar entity
+  maps to `app:calendar`. `app:history`, `app:developer`, `app:entities` and `app:entity-types` refresh on any
+  change; their loaders only run on those core pages.
+- **What still refreshes everything:** an event type that matches no entity (runtime-defined entities, entity type
+  definitions, log-level events), a snapshot install, a log switch, a rebuild or schema change in another tab, and a
+  tab message without event types (an older build).
+- **Where the types come from:** realtime batches, downloaded pages and upload acknowledgements record their event
+  types before the refresh queue runs; the queue refreshes the union of what accumulated since its last run. Tab
+  messages (`TabChange.eventTypes`) carry the types of local commits and ingests, so another tab refreshes the same
+  subset, also when it was hidden. A tab's own saves already refresh their page directly, unchanged.
+- The Calendar page depends on every module key, so it still refreshes for any module change; that is correct, since
+  it shows module data.
+
+The gain is the open page not reloading after a remote batch it does not show, and the native app (which hears the
+same keys through `announceInvalidation`) refreshing less. It is the base for phase 4's cache eviction.
+
+Verification: `store/refresh-targets.test.ts` (mapping, longest prefix, unknown types, modules not in the build), the
+sync convergence suite unchanged.
 
 ## Phase 3: progressive pages
 
