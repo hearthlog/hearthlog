@@ -1,6 +1,6 @@
 # Startup and navigation performance plan
 
-Status: phases 1, 2, 4 and the core part of phase 3 committed, phase 5 implemented (not committed), on `perf/warm-start` (stacked on `fix/jst-offline-sync-integrity`), not pushed. Phase 3's module
+Status: phases 1, 2, 4, 5 and the core part of phase 3 done (branch `perf/warm-start`). Phase 3's module
 part and phase 6 not started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
 Performance dashboard show the effect after release.
 
@@ -62,7 +62,7 @@ still repairs), a case that a failed or mismatched session never activates a con
 
 ## Phase 2: refresh only what a batch touched
 
-Implemented on `perf/warm-start`, not committed.
+Implemented on `perf/warm-start`.
 
 - **No manifest change.** A module's pages only read the module's own tables (checked for Finance, Health,
   Invoices, Gallery and Stash on 2026-12-13), so the generator emits `MODULE_REFRESH_SCOPES` (each module's refresh
@@ -88,7 +88,7 @@ sync convergence suite unchanged.
 
 ## Phase 3: progressive pages
 
-Core part implemented on `perf/warm-start`, not committed. Module part not started.
+Core part implemented on `perf/warm-start`. Module part not started.
 
 - **Generic entity list** (`db/entities.ts`, `pages/entity`). The loader reads one page plus one extra row and publishes
   it as the `rows` region; the table renders it while the exact count and the editor's reference choices load. A page
@@ -108,7 +108,7 @@ with month navigation working and no console errors.
 
 ## Phase 4: recently visited pages
 
-Implemented on `perf/warm-start`, not committed.
+Implemented on `perf/warm-start`.
 
 - `page-data.svelte.ts` keeps the last eight page resources (route and workspace key) instead of one. Going back to a
   page reuses its resource: its last data shows at once and the page loads again in the background, through the same
@@ -131,7 +131,7 @@ Checked in the browser on the e2e build: going back to the entity list shows its
 
 ## Phase 5: warm sync
 
-Implemented on `perf/warm-start`, not committed. All in `store/sync.svelte.ts`.
+Implemented on `perf/warm-start`. All in `store/sync.svelte.ts`.
 
 - **Maintenance check remembered across reloads.** The hourly snapshot check time is kept in `schema_meta`
   (`maintenance-checked:<tenant>:<log>`), not only in memory, so a reload within the hour skips the
