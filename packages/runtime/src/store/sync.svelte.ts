@@ -1,11 +1,11 @@
-import { baselineVersion, directivesReachBehind, installBaseline, REPLAY_DIRECTIVES } from '../history/baseline.js';
+import { baselineVersion, directivesReachBehind, installBaseline, loadArchivedHistory, REPLAY_DIRECTIVES } from '../history/baseline.js';
 import { waitForPageUpdates } from '../runtime/page-data.svelte.js';
 import { pageVisible } from '../runtime/visibility.js';
 import { announceInvalidation } from '../runtime/invalidation.js';
 import { measurementMetadata } from '../utils/perf.js';
 import { launch } from './launch-history.js';
 import { invalidate } from '$app/navigation';
-import { db, refreshQueryStatistics, requireActiveContext } from '../db/index.js';
+import { db, refreshQueryStatistics, requireActiveContext, type ActiveContext } from '../db/index.js';
 import {
     clearActiveProjections,
     handleIncomingStoredEvents,
@@ -68,12 +68,13 @@ import {
     CoalescedTaskQueue,
     RETRY_BASE_DELAY_MS,
     classifyRealtimeVersion,
+    computeRetryDeadline,
     isTransientSyncFailure,
     withExclusiveSyncLock,
     type SyncTrigger,
 } from './sync-coordinator.js';
 import { SYNC_INVALIDATION_TARGETS } from './sync-invalidation.js';
-import { findClashes, type EntityClash } from './conflict-merge.js';
+import { describeClashes, findClashes, type EntityClash } from './conflict-merge.js';
 import {
     holdTabLock,
     onTabChange,
@@ -85,6 +86,7 @@ import {
     type TabChange,
     type TabChangeKind,
 } from './tab-coordination.js';
+import { appendEventsForBatch, MAX_BATCH_SIZE } from './outbox-request.js';
 import { loadDynamicEntityTypes } from '../event/dynamic-entities.js';
 import { ensureHistoryIndex } from '../history/action-index.js';
 const UPLOAD_DEBOUNCE_MS = 100;
@@ -142,8 +144,11 @@ let uploadDebounceTimeout: ReturnType<typeof setTimeout> | null = null;
 let syncInProgress = false;
 let syncRequestedWhileRunning = false;
 let synchronizationSuspended = false;
+let logTransitionActive = false;
+let logTransitionQueue: Promise<unknown> = Promise.resolve();
 let syncIdleWaiters: Array<() => void> = [];
 let retryWakeupTimeout: ReturnType<typeof setTimeout> | null = null;
+let syncFailureCount = 0;
 let realtimeHealthTimeout: ReturnType<typeof setTimeout> | null = null;
 let realtimeHealthy = false;
 let realtimeStopRequested = false;
@@ -155,7 +160,7 @@ const realtimeEventQueue = new SerialTaskQueue();
 let realtimeLeaseKey: string | null = null;
 let releaseRealtimeLeaseLock: (() => void) | null = null;
 let realtimeLeaseAcquired = false;
-let openingRealtime = false;
+let openingRealtime: Promise<void> | null = null;
 let realtimeGeneration = 0;
 const pendingRealtimeEvents: StoredEvent[] = [];
 const SYNC_LOG_PAGE_SIZE = 50;
@@ -359,8 +364,15 @@ function scheduleRealtimeInvalidation(): void {
     void syncRefreshQueue.schedule().catch(setSyncError);
 }
 
-async function getLocalHeadVersion(): Promise<number> {
-    const context = await requireActiveContext();
+async function assertActiveScope(context: ActiveContext): Promise<void> {
+    const active = await requireActiveContext();
+    if (logTransitionActive || scopeKey(active) !== scopeKey(context) || active.principalId !== context.principalId || active.ledgerOrigin !== context.ledgerOrigin) {
+        throw new DOMException('Selected log changed during sync', 'AbortError');
+    }
+}
+
+async function getLocalHeadVersion(context?: ActiveContext): Promise<number> {
+    context ??= await requireActiveContext();
     const row = await db.selectFrom('log_sync_state')
         .select('downloaded_head_version')
         .where('tenant_id', '=', context.tenantId)
@@ -416,7 +428,11 @@ function clearRetryWakeup(): void {
 async function scheduleRetryWakeup(): Promise<void> {
     clearRetryWakeup();
     if (!syncStatus.isOnline) return;
-    const nextRetryAt = await getNextRetryAt();
+    const operationRetry = await getNextRetryAt();
+    const cycleRetry = syncFailureCount > 0 ? computeRetryDeadline(syncFailureCount) : null;
+    const nextRetryAt = operationRetry && cycleRetry
+        ? new Date(Math.min(operationRetry.getTime(), cycleRetry.getTime()))
+        : operationRetry ?? cycleRetry;
     if (!nextRetryAt) return;
     const delay = Math.max(0, nextRetryAt.getTime() - Date.now());
     retryWakeupTimeout = setTimeout(() => {
@@ -456,7 +472,8 @@ function probeAccessAfterRealtimeFailure(): void {
 }
 
 function scheduleRealtimeHealthRecovery(): void {
-    if (realtimeStopRequested || realtimeHealthTimeout) return;
+    if (realtimeStopRequested || logTransitionActive || synchronizationSuspended || realtimeHealthTimeout
+        || !syncStatus.isOnline || !pageVisible()) return;
     realtimeHealthTimeout = setTimeout(() => {
         realtimeHealthTimeout = null;
         if (!realtimeHealthy) {
@@ -547,7 +564,7 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
     return withTiming('sync', 'download', async () => {
         const logId = await ensureSelectedContext();
         const context = await requireActiveContext();
-        let cursor = await getLocalHeadVersion();
+        let cursor = await getLocalHeadVersion(context);
         // The launch's first download is the one that shows how it started (developer page, Launch history).
         const firstOfLaunch = launch.claimFirstDownload();
         if (firstOfLaunch) launch.note({ logVersionAtStart: cursor });
@@ -555,7 +572,9 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         // look: only then does a download ask whether a newer snapshot exists.
         const due = options.checkMaintenance || cursor === 0
             || Date.now() - (maintenanceCheckedAt.get(logId) ?? 0) >= MAINTENANCE_CHECK_INTERVAL_MS;
+        await assertActiveScope(context);
         const maintenance = due ? await getLedgerClient().getLogMaintenance(logId) : null;
+        await assertActiveScope(context);
         if (due) maintenanceCheckedAt.set(logId, Date.now());
         let installedBaseline = false;
         const checkpoint = maintenance?.checkpoint;
@@ -568,7 +587,7 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
             const reachedFrom = cursor;
             await installBaseline(checkpoint, context);
             installedBaseline = true;
-            cursor = await getLocalHeadVersion();
+            cursor = await getLocalHeadVersion(context);
             if (firstOfLaunch) {
                 launch.step('Snapshot install + rebuild', installStarted);
                 if (reachedFrom === 0) launch.path('full-download', `The local database had no events, so the snapshot through v${checkpoint.throughVersion} and everything after it were downloaded and projected.`);
@@ -578,10 +597,12 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         let downloaded = 0;
         const pagesStarted = performance.now();
         while (true) {
+            await assertActiveScope(context);
             const storedEvents = await getLedgerClient().getEventPage(logId, cursor, 512);
+            await assertActiveScope(context);
             if (storedEvents.length === 0) break;
-            await handleIncomingStoredEvents(storedEvents);
-            const next = await getLocalHeadVersion();
+            await handleIncomingStoredEvents(storedEvents, {}, context);
+            const next = await getLocalHeadVersion(context);
             if (next <= cursor) throw new Error('Ledger download did not fill the next event-log position');
             cursor = next;
             downloaded += storedEvents.length;
@@ -620,20 +641,58 @@ async function currentVersionsFor(events: PendingBatchEvent[]): Promise<Map<stri
     return versions;
 }
 
-async function prepareNextOperation(rebaseCount = 0, chained?: ReadonlyMap<string, number>): Promise<DurableOperation | null> {
-    const batch = await getNextPendingBatch();
-    if (!batch) return null;
-    const versions = await currentVersionsFor(batch.events);
-    // In a batched append, earlier requests' events count as accepted before this one.
-    for (const [entityId, version] of chained ?? []) versions.set(entityId, version);
-    const request = prepareAppendRequest(batch.events, versions);
-    // Existing durable requests are retried byte-for-byte. Only freshly prepared
-    // requests gain metadata after the server has advertised support.
-    if (await getLedgerClient().getActionMetadataSupport()) request.actionId = batch.events[0]!.id;
-    return persistOperation(batch.id, request, rebaseCount);
+async function restoreConflictHistory(context: ActiveContext, entityId: string, base: number): Promise<void> {
+    const claim = await db.selectFrom('checkpoint_claims').select('current_version')
+        .where('tenant_id', '=', context.tenantId).where('log_id', '=', context.logId)
+        .where('entity_id', '=', entityId).where('current_version', '>', base).executeTakeFirst();
+    if (claim) await loadArchivedHistory(context);
 }
 
-type OperationResult = 'synced' | 'retry_later' | 'continue';
+async function prepareNextOperation(
+    rebaseCount = 0,
+    chained: ReadonlyMap<string, number> = new Map(),
+    included: readonly string[] = [],
+): Promise<DurableOperation | null> {
+    const context = await requireActiveContext();
+    for (;;) {
+        const batch = await getNextPendingBatch(included);
+        if (!batch) return null;
+        const versions = await currentVersionsFor(batch.events);
+        const observed = batch.observed;
+        if (batch.events.length > MAX_BATCH_SIZE) {
+            const request = appendEventsForBatch(batch.events, versions, crypto.randomUUID());
+            await persistOperation(batch.id, request, rebaseCount, context, {
+                code: 'batch_too_large', message: `This action exceeds Ledger's ${MAX_BATCH_SIZE}-event limit.`,
+            });
+            continue;
+        }
+        if (observed) {
+            const clashes: EntityClash[] = [];
+            for (const [entityId, current] of versions) {
+                const base = observed[entityId];
+                if (base === undefined || base >= current) continue;
+                await restoreConflictHistory(context, entityId, base);
+                const mine = batch.events.filter(event => event.entityId === entityId);
+                const theirs = await getAcceptedEntityEdits(entityId, base, mine[0]!.localSequence);
+                clashes.push(...findClashes(entityId, mine, theirs));
+            }
+            if (clashes.length > 0) {
+                const bases = new Map(Object.entries(observed).filter(([, version]) => version > 0));
+                await persistOperation(batch.id, prepareAppendRequest(batch.events, bases), rebaseCount, context, {
+                    code: 'edit_conflict', message: describeClashes(clashes), clashes,
+                });
+                continue;
+            }
+        }
+        // Earlier requests in the same transmitted batch count as accepted before this one.
+        for (const [entityId, version] of chained) versions.set(entityId, version);
+        const request = prepareAppendRequest(batch.events, versions);
+        if (await getLedgerClient().getActionMetadataSupport()) request.actionId = batch.events[0]!.id;
+        return persistOperation(batch.id, request, rebaseCount, context);
+    }
+}
+
+type OperationResult = 'synced' | 'continue';
 
 /** Automatic merges attempted for one batch while other devices keep writing. */
 const MAX_AUTOMATIC_REBASES = 5;
@@ -642,7 +701,7 @@ const MAX_AUTOMATIC_REBASES = 5;
  * What of this batch's edits clashes with edits other devices had accepted for
  * the same records since the versions the batch was prepared against.
  */
-async function findBatchClashes(operation: DurableOperation): Promise<EntityClash[]> {
+async function findBatchClashes(context: ActiveContext, operation: DurableOperation): Promise<EntityClash[]> {
     const byEntity = new Map<string, DurableOperation['request']['events']>();
     for (const event of operation.request.events) {
         byEntity.set(event.entityId, [...byEntity.get(event.entityId) ?? [], event]);
@@ -652,6 +711,7 @@ async function findBatchClashes(operation: DurableOperation): Promise<EntityClas
         const base = events[0]?.baseEntityVersion;
         // A record this batch creates has no history to clash with.
         if (base === undefined || base === null) continue;
+        await restoreConflictHistory(context, entityId, base);
         const theirs = await getAcceptedEntityEdits(entityId, base);
         if (theirs.length === 0) continue;
         const mine = events.map((event) => ({ type: event.type, payload: event.payload }));
@@ -664,29 +724,32 @@ async function findBatchClashes(operation: DurableOperation): Promise<EntityClas
  * Send one operation, or apply the answer a batched append already got for it (`answer`), with the same handling
  * either way.
  */
-async function executeOperation(operation: DurableOperation, answer?: Promise<AppendEventsResponse>): Promise<OperationResult> {
-    const logId = await ensureSelectedContext();
+async function executeOperation(context: ActiveContext, operation: DurableOperation, answer?: AppendEventsResponse | Error): Promise<OperationResult> {
+    const { logId } = context;
+    await assertActiveScope(context);
     await markOperationSyncing(operation.id);
     let accepted = false;
     let applied = false;
     try {
-        const response = await (answer ?? getLedgerClient().appendEvents(logId, operation.request));
+        if (answer instanceof Error) throw answer;
+        const response = answer ?? await getLedgerClient().appendEvents(logId, operation.request);
         accepted = true;
         // An append response contains only this request's events, not intervening
         // writes from other devices. Ingest/re-project it, then catch up any gap.
         // The accepted events, their projection and the operation's synced state commit in one transaction.
-        const context = await requireActiveContext();
+        await assertActiveScope(context);
         await handleIncomingStoredEvents(response.events, {
             inTransaction: (tx) => markOperationSyncedIn(tx, context, operation),
-        });
+        }, context);
         applied = true;
-        const through = await getLocalHeadVersion();
+        const through = await getLocalHeadVersion(context);
         eventSocket?.acknowledge(through);
         if (through < response.newVersion) await download();
         await addSyncLogEntry('upload', `Uploaded ${response.events.length} events`, `requestId: ${operation.requestId}`);
         announceChange('ingest');
         return 'synced';
     } catch (error) {
+        await assertActiveScope(context);
         const message = error instanceof Error ? error.message : String(error);
         if (accepted) {
             if (!applied) await markOperationFailed(operation, 'local_apply_failed', message);
@@ -700,14 +763,14 @@ async function executeOperation(operation: DurableOperation, answer?: Promise<Ap
         if (error instanceof VersionConflictError) {
             // The other devices' events are needed to tell a merge from a clash.
             await download();
-            const clashes = await findBatchClashes(operation);
+            const clashes = await findBatchClashes(context, operation);
             if (clashes.length > 0) {
                 await parkOperationForConflict(operation, clashes);
-                return 'retry_later';
+                return 'continue';
             }
             if (operation.rebaseCount >= MAX_AUTOMATIC_REBASES) {
                 await markOperationFailed(operation, error.code ?? 'entity_conflict', message, true);
-                return 'retry_later';
+                return 'continue';
             }
             // Different fields, or the same values: send the batch again on top.
             await supersedeOperation(operation);
@@ -721,7 +784,7 @@ async function executeOperation(operation: DurableOperation, answer?: Promise<Ap
             && (error.code === 'event_already_accepted' || error.code === 'action_already_accepted');
         if (error instanceof EntityVersionChainError || error instanceof IdempotencyMismatchError || alreadyAccepted) {
             await markOperationFailed(operation, error.code ?? 'sync_invariant', message, true);
-            return 'retry_later';
+            return 'continue';
         }
         const moved = movedDestination(error);
         if (moved) {
@@ -757,19 +820,6 @@ async function executeOperation(operation: DurableOperation, answer?: Promise<Ap
     }
 }
 
-/**
- * Turns every queued local batch of the active log into a durable request, so a
- * file exported after a move holds all of this device's unsynced work.
- */
-export async function preparePendingOperations(): Promise<void> {
-    const context = await requireActiveContext();
-    await withExclusiveSyncLock(`stor:outbox:${context.tenantId}:${context.logId}`, async () => {
-        while (await prepareNextOperation()) {
-            // Each pass persists the next batch that has no request yet, so this ends.
-        }
-    });
-}
-
 /** At most this many operations, and about this many request bytes, go in one batched append. */
 const APPEND_BATCH_OPERATIONS = 32;
 const APPEND_BATCH_BYTES = 512 * 1024;
@@ -794,7 +844,7 @@ async function collectAppendBatch(first: DurableOperation): Promise<DurableOpera
     chainVersions(versions, first.request);
     let bytes = JSON.stringify(first.request).length;
     while (batch.length < APPEND_BATCH_OPERATIONS && bytes < APPEND_BATCH_BYTES) {
-        const next = await prepareNextOperation(0, versions);
+        const next = await prepareNextOperation(0, versions, batch.map(operation => operation.batchId));
         if (!next) break;
         batch.push(next);
         chainVersions(versions, next.request);
@@ -804,20 +854,21 @@ async function collectAppendBatch(first: DurableOperation): Promise<DurableOpera
 }
 
 /** Send several operations in one request and apply each answer in order; stop where Ledger stopped. */
-async function executeOperationBatch(batch: DurableOperation[]): Promise<OperationResult> {
-    const logId = await ensureSelectedContext();
+async function executeOperationBatch(context: ActiveContext, batch: DurableOperation[]): Promise<OperationResult> {
+    const { logId } = context;
+    await assertActiveScope(context);
     let answers: Awaited<ReturnType<ReturnType<typeof getLedgerClient>['appendEventBatches']>>;
     try {
         answers = await getLedgerClient().appendEventBatches(logId, batch.map((operation) => operation.request));
     } catch (error) {
         // No answer at all (network, server fault): the first operation takes the failure; the others stay queued
         // and are resent unchanged, where Ledger replays anything it had accepted.
-        return executeOperation(batch[0]!, Promise.reject(error));
+        return executeOperation(context, batch[0]!, error instanceof Error ? error : new Error(String(error)));
     }
     for (const [index, operation] of batch.entries()) {
         const answer = answers[index];
         if (!answer) break; // Not tried: it stays queued for the next pass.
-        const result = await executeOperation(operation, answer.ok ? Promise.resolve(answer.response) : Promise.reject(answer.error));
+        const result = await executeOperation(context, operation, answer.ok ? answer.response : answer.error);
         if (result !== 'synced') return result;
     }
     return 'synced';
@@ -831,14 +882,14 @@ async function drainDurableOutbox(): Promise<void> {
         `stor:outbox:${context.tenantId}:${context.logId}`,
         async () => {
             let logged = false;
-            while (true) {
+            while (!logTransitionActive) {
                 const operation = await getReadyOperation() ?? await prepareNextOperation();
                 if (!operation) break;
                 if (!logged) await addSyncLogEntry('drain', 'Draining durable outbox');
                 logged = true;
                 const batch = await collectAppendBatch(operation);
-                const result = batch.length > 1 ? await executeOperationBatch(batch) : await executeOperation(operation);
-                if (result === 'retry_later') break;
+                if (batch.length > 1) await executeOperationBatch(context, batch);
+                else await executeOperation(context, operation);
             }
         },
     );
@@ -858,6 +909,8 @@ async function drainDurableOutbox(): Promise<void> {
  */
 async function handleRealtimeEvents(): Promise<void> {
     const delivered = pendingRealtimeEvents.splice(0).sort((a, b) => a.version - b.version);
+    const socket = eventSocket;
+    if (!socket) return;
     try {
         const localHead = await getLocalHeadVersion();
         let head = localHead;
@@ -888,6 +941,7 @@ async function handleRealtimeEvents(): Promise<void> {
         scheduleRealtimeInvalidation();
         announceChange('ingest');
     } catch (error) {
+        restartRealtimeAfterFailure(socket);
         await addSyncLogEntry('error', 'Failed to process WebSocket event', error instanceof Error ? error.message : String(error));
         setSyncError(error);
     }
@@ -927,6 +981,14 @@ async function handleRealtimeReady(headVersion: number): Promise<void> {
     await addSyncLogEntry('ws_ready', `WebSocket ready at version ${headVersion}`);
 }
 
+function restartRealtimeAfterFailure(socket: typeof eventSocket): void {
+    if (!socket || socket !== eventSocket) return;
+    realtimeHealthy = false;
+    eventSocket = null;
+    socket.close();
+    if (!logTransitionActive) scheduleRealtimeHealthRecovery();
+}
+
 async function resynchronizeRealtime(
     headVersion: number,
     reason: import('../ledger/socket.js').SocketResyncReason,
@@ -935,7 +997,12 @@ async function resynchronizeRealtime(
     const socket = eventSocket;
     socket?.pause();
     await addSyncLogEntry('ws_resync', `Resynchronizing through version ${headVersion}`, reason);
-    await download({ checkMaintenance: true });
+    try {
+        await download({ checkMaintenance: true });
+    } catch (error) {
+        restartRealtimeAfterFailure(socket);
+        throw error;
+    }
     const localHead = await getLocalHeadVersion();
     socket?.resetAfterVersion(localHead);
     if (
@@ -984,10 +1051,9 @@ function releaseRealtimeLease(): void {
 }
 
 async function openRealtime(catchUpScope: string | null = null): Promise<void> {
-    if (eventSocket || openingRealtime) return;
-    openingRealtime = true;
+    if (eventSocket || openingRealtime || logTransitionActive) return;
     const generation = realtimeGeneration;
-    try {
+    openingRealtime = (async () => {
         const logId = await ensureSelectedContext();
         // A completed coordinator catch-up already supplies this scope's cursor.
         // Ordered socket replay covers the connection gap; oversized gaps still
@@ -997,8 +1063,11 @@ async function openRealtime(catchUpScope: string | null = null): Promise<void> {
         // The lease may have been given up while this was waiting on the network.
         if (generation !== realtimeGeneration) return;
         await connectRealtime(logId, generation);
+    })();
+    try {
+        await openingRealtime;
     } finally {
-        openingRealtime = false;
+        openingRealtime = null;
     }
     // A newer lease may have been granted while this one was opening.
     if (generation !== realtimeGeneration && realtimeLeaseAcquired && !eventSocket) await openRealtime();
@@ -1037,6 +1106,7 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
 }
 
 async function closeRealtime(): Promise<void> {
+    clearRealtimeHealthRecovery();
     releaseRealtimeLease();
     await closeSocket();
 }
@@ -1054,7 +1124,7 @@ async function closeSocket(): Promise<void> {
 }
 
 export async function sync(trigger: SyncTrigger = 'manual'): Promise<void> {
-    if (synchronizationSuspended) return;
+    if (synchronizationSuspended || logTransitionActive) return;
     if (syncInProgress) {
         syncRequestedWhileRunning = true;
         return;
@@ -1076,24 +1146,33 @@ export async function sync(trigger: SyncTrigger = 'manual'): Promise<void> {
                         syncStatus.lastSyncedAt = new Date();
                         syncStatus.hasCompletedSync = true;
                         markLedgerReachable();
+                        syncFailureCount = 0;
                     });
                 }, { trigger });
             } catch (error) {
+                if (error instanceof DOMException && error.name === 'AbortError') return;
                 markLedgerUnreachable(error);
+                syncFailureCount = isTransientSyncFailure(error) ? syncFailureCount + 1 : 0;
                 if (error instanceof AccessSessionExpiredError) {
                     await suspendForAccessSessionExpiry(error);
                     return;
                 }
             }
-        } while (syncRequestedWhileRunning && syncStatus.isOnline);
+        } while (!logTransitionActive && syncRequestedWhileRunning && syncStatus.isOnline);
     } finally {
-        syncInProgress = false;
-        syncIdleWaiters.splice(0).forEach((resolve) => resolve());
-        syncStatus.isSyncing = false;
-        if (!synchronizationSuspended) {
-            await updatePendingCount();
-            await scheduleRetryWakeup();
-            await pruneSettledStateNowAndThen();
+        try {
+            if (!synchronizationSuspended && !logTransitionActive) {
+                await updatePendingCount();
+                await scheduleRetryWakeup();
+                await pruneSettledStateNowAndThen();
+            }
+        } finally {
+            syncInProgress = false;
+            syncStatus.isSyncing = false;
+            syncIdleWaiters.splice(0).forEach((resolve) => resolve());
+            if (syncRequestedWhileRunning && !logTransitionActive && !synchronizationSuspended && syncStatus.isOnline) {
+                void runSyncCoordinator('local_commit');
+            }
         }
     }
 }
@@ -1113,7 +1192,7 @@ async function pruneSettledStateNowAndThen(): Promise<void> {
 }
 
 export async function runSyncCoordinator(trigger: SyncTrigger): Promise<void> {
-    if (synchronizationSuspended) return;
+    if (synchronizationSuspended || logTransitionActive) return;
     // Another tab changed the data while this one was hidden.
     if (remoteChangePending && pageVisible()) {
         scheduleRemoteRefresh();
@@ -1132,8 +1211,9 @@ export async function runSyncCoordinator(trigger: SyncTrigger): Promise<void> {
     }
 
     const beforeCatchUp = catchUpRevision;
+    const generation = realtimeGeneration;
     await sync(trigger);
-    if (!synchronizationSuspended && pageVisible()) {
+    if (!synchronizationSuspended && !logTransitionActive && generation === realtimeGeneration && pageVisible()) {
         await initializeRealtime(catchUpRevision !== beforeCatchUp && !syncStatus.hasError ? caughtUpScope : null);
     }
 }
@@ -1155,6 +1235,25 @@ onLocalCommandCommitted(() => signalLocalChange());
 
 export async function startRealtime(): Promise<void> {
     await initializeRealtime();
+}
+
+/** Finish work for the old log before a caller changes the tab's active context. */
+export function withLogSyncPaused<T>(change: () => Promise<T>): Promise<T> {
+    const running = logTransitionQueue.catch(() => undefined).then(async () => {
+        logTransitionActive = true;
+        syncFailureCount = 0;
+        try {
+            await stopRealtime();
+            await openingRealtime?.catch(() => undefined);
+            await realtimeEventQueue.idle();
+            if (syncInProgress) await new Promise<void>(resolve => syncIdleWaiters.push(resolve));
+            return await change();
+        } finally {
+            logTransitionActive = false;
+        }
+    });
+    logTransitionQueue = running;
+    return running;
 }
 
 export async function stopRealtime(): Promise<void> {

@@ -97,12 +97,21 @@ export async function commitLocalEventBatch(
         const affectedEntityIds = new Set<string>();
         let replayMembershipChanged = false;
 
+        const entityIds = [...new Set(events.map(extractEntityId).filter(Boolean))];
+        const accepted = entityIds.length === 0 ? [] : await tx.selectFrom('entity_versions')
+            .select(['entity_id', 'current_version'])
+            .where('tenant_id', '=', context.tenantId).where('log_id', '=', context.logId)
+            .where('entity_id', 'in', entityIds).execute();
+        const observed = Object.fromEntries(entityIds.map(id => [id, 0]));
+        for (const row of accepted) observed[row.entity_id] = row.current_version;
+
         await tx.insertInto('local_batches').values({
             id: batchId,
             tenant_id: context.tenantId,
             log_id: context.logId,
             status: 'pending',
             replacement_for: null,
+            observed_versions: JSON.stringify(observed),
         }).execute();
 
         for (const event of events) {

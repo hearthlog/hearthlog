@@ -11,7 +11,7 @@ import { logs } from "./store/logs.svelte.js";
 import {
     loadStoredLogSnapshot,
     runSyncCoordinator,
-    stopRealtime,
+    withLogSyncPaused,
     syncStatus,
 } from "./store/sync.svelte.js";
 import {
@@ -53,11 +53,12 @@ export async function createAndActivateLog(name: string): Promise<CreateLogRespo
 
     let transitionStarted = false;
     try {
-        beginReadTargetTransition();
-        transitionStarted = true;
-        await stopRealtime();
-        await eventLogFilename.set(response.id, response.name || normalized);
-        await loadStoredLogSnapshot(response.id, []);
+        await withLogSyncPaused(async () => {
+            beginReadTargetTransition();
+            transitionStarted = true;
+            await eventLogFilename.set(response.id, response.name || normalized);
+            await loadStoredLogSnapshot(response.id, []);
+        });
         await runSyncCoordinator("manual");
         await invalidateAllViews();
         return response;
@@ -107,11 +108,12 @@ export async function forkAndActivateLog(input: {
     await logs.refresh();
     let transitionStarted = false;
     try {
-        beginReadTargetTransition();
-        transitionStarted = true;
-        await stopRealtime();
-        await eventLogFilename.set(fork.id, fork.name);
-        await loadStoredLogSnapshot(fork.id, []);
+        await withLogSyncPaused(async () => {
+            beginReadTargetTransition();
+            transitionStarted = true;
+            await eventLogFilename.set(fork.id, fork.name);
+            await loadStoredLogSnapshot(fork.id, []);
+        });
         await runSyncCoordinator('manual');
         await invalidateAllViews();
         return { ...fork, status: 'ready' };

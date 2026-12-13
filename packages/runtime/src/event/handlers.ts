@@ -111,8 +111,8 @@ function browserDeps() {
     return createBrowserMaterializerDeps({
         onCacheEventId: cacheEventId,
         onClearEventCache: clearEventCache,
-        rebuildReadModel: () => rebuildReadModel(),
-        loadArchivedHistory: () => loadArchivedHistory(),
+        rebuildReadModel: (scope) => rebuildReadModel({}, scope),
+        loadArchivedHistory: (scope) => loadArchivedHistory(scope),
     });
 }
 
@@ -129,6 +129,7 @@ export async function replaceAllStoredEvents(storedEvents: StoredEvent[]): Promi
 export async function handleIncomingStoredEvents(
     storedEvents: StoredEvent[],
     options: IngestOptions = {},
+    scope?: ActiveContext,
 ): Promise<{ hasNewEvents: boolean; newCount: number }> {
     if (storedEvents.length === 0) {
         const deps = browserDeps();
@@ -137,7 +138,7 @@ export async function handleIncomingStoredEvents(
     }
 
     return withTiming('projection', 'handleIncomingStoredEvents', async () => {
-        const context = await requireActiveContext();
+        const context = scope ?? await requireActiveContext();
         return ingestStoredEventsWith(browserDeps(), context, storedEvents, options);
     });
 }

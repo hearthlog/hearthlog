@@ -21,6 +21,7 @@ import { preferredOpfsVfs } from './opfs-vfs.js';
 import { launch } from '../store/launch-history.js';
 import {
     CORE_TABLE_DDLS,
+    SCHEMA_META_DDL,
     getLocalSchemaVersionFor,
     LOCAL_PAGE_CACHE_KIB,
     migrateCoreSchema,
@@ -83,6 +84,7 @@ export const sqlocalDb =
             return [
                 // Per connection, so it runs on every (re)initialization.
                 { sql: `PRAGMA cache_size = -${LOCAL_PAGE_CACHE_KIB}`, params: [] },
+                { sql: SCHEMA_META_DDL, params: [] },
                 ...entityDDLs,
                 ...CORE_TABLE_DDLS.map((ddl) => ({ sql: ddl, params: [] })),
             ];

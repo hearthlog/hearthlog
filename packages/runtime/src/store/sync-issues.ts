@@ -145,6 +145,7 @@ export async function rebaseSyncIssue(
         }).where('id', '=', operation.id).execute();
         await tx.updateTable('local_batches').set({
             status: 'conflicted',
+            observed_versions: null,
             updated_at: new Date().toISOString(),
         }).where('id', '=', operation.batch_id).execute();
         await tx.updateTable('raw_events').set({ sync_state: 'conflicted' })

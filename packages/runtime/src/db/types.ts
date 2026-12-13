@@ -68,6 +68,7 @@ export type LocalBatchTable = {
     log_id: string;
     status: string;
     replacement_for: string | null;
+    observed_versions: ColumnType<string | null, string | null | undefined, string | null>;
     created_at: ColumnType<string, string | undefined, never>;
     updated_at: ColumnType<string, string | undefined, string>;
 };

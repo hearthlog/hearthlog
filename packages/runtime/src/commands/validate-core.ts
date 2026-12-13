@@ -16,6 +16,8 @@ import {
     type EntityCalendarSource,
 } from '@hearthlog/contracts/calendar/config';
 
+import { MAX_BATCH_SIZE } from '../store/outbox-request.js';
+
 export interface CommandEventLike {
     readonly id: string;
     readonly type: string;
@@ -57,6 +59,10 @@ export function validateCommandEventsFor(
 ): void {
     if (events.length === 0) {
         throw new CommandValidationError('A command must contain at least one event');
+    }
+
+    if (events.length > MAX_BATCH_SIZE) {
+        throw new CommandValidationError(`Ledger batches are limited to ${MAX_BATCH_SIZE} events`);
     }
 
     const ids = new Set<string>();

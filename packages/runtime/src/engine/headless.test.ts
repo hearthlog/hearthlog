@@ -203,3 +203,59 @@ describe('headless materialization engine', () => {
         }
     });
 });
+
+it('rebuilds the second log on cold start after a module projection upgrade in the first log', async () => {
+    const { vi } = await import('vitest');
+    const modules = await import('../db/module-projections.js');
+    const { rebuildReadModelWith } = await import('./rebuild.js');
+    const { nodeDb, deps } = createHarness({ file: true, dynamicEntities: false });
+    const first = { tenantId: 't1', logId: 'first' };
+    const second = { tenantId: 't1', logId: 'second' };
+    // Use the fixture's calendar table as a stand-in for a versioned module.
+    let version = 1;
+    const versions = vi.spyOn(modules, 'currentProjections').mockImplementation(() => [{ module: 'test', version }]);
+    const tables = vi.spyOn(modules, 'moduleTables').mockReturnValue(['calendar_events']);
+    try {
+        await rebuildIfSchemaChangedWith(deps, first);
+        await rebuildReadModelWith(deps, second);
+        await ingestStoredEventsWith(deps, second, [{
+            id: 'e1', version: 1, entityId: 'calendar_event:cal-1', entityVersion: 1,
+            type: 'CALENDAR_EVENT_ADDED', timestamp: 1000,
+            payload: { id: 'cal-1', title: 'Dentist', eventDate: '2026-12-05', notes: 'Morning' },
+        }]);
+        const read = () => nodeDb.sqlite.prepare("SELECT title FROM calendar_events WHERE log_id = 'second'").all();
+        expect(read()).toEqual([{ title: 'Dentist' }]);
+        version = 2;
+        expect(await rebuildIfSchemaChangedWith(deps, first)).toBe(true);
+        // Same entry point as db/bootstrap.ts on a cold launch with the second log selected.
+        await rebuildIfSchemaChangedWith(deps, second);
+        expect(nodeDb.sqlite.prepare("SELECT id FROM raw_events WHERE log_id = 'second'").all()).toEqual([{ id: 'e1' }]);
+        expect(read()).toEqual([{ title: 'Dentist' }]);
+    } finally {
+        versions.mockRestore();
+        tables.mockRestore();
+        await nodeDb.close();
+    }
+});
+
+it('migrates a v43 outbox without changing existing request bodies', async () => {
+    const { nodeDb, deps } = createHarness({ file: true });
+    const scope = { tenantId: 't1', logId: 'pending' };
+    try {
+        await rebuildIfSchemaChangedWith(deps, scope);
+        const body = '{"requestId":"queued","events":[]}';
+        nodeDb.sqlite.exec("ALTER TABLE local_batches DROP COLUMN observed_versions; PRAGMA user_version = 43");
+        nodeDb.sqlite.prepare("INSERT INTO local_batches (id, tenant_id, log_id) VALUES ('batch', 't1', 'pending')").run();
+        nodeDb.sqlite.prepare(`
+            INSERT INTO outbox_operations (id, request_id, tenant_id, log_id, batch_id, request_body, request_hash)
+            VALUES ('op', 'queued', 't1', 'pending', 'batch', ?, 'hash')
+        `).run(body);
+        await rebuildIfSchemaChangedWith(deps, scope);
+        expect(nodeDb.sqlite.prepare('SELECT observed_versions FROM local_batches WHERE id = ?').get('batch'))
+            .toEqual({ observed_versions: null });
+        expect(nodeDb.sqlite.prepare('SELECT request_body FROM outbox_operations WHERE id = ?').get('op'))
+            .toEqual({ request_body: body });
+    } finally {
+        await nodeDb.close();
+    }
+});

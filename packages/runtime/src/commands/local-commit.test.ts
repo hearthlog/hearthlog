@@ -60,12 +60,17 @@ function createDatabase(): { database: Kysely<Database>; sqlite: DatabaseSync } 
             created_at TEXT DEFAULT (datetime('now')),
             PRIMARY KEY (tenant_id, log_id, id)
         );
+        CREATE TABLE entity_versions (
+            tenant_id TEXT NOT NULL, log_id TEXT NOT NULL, entity_id TEXT NOT NULL,
+            current_version INTEGER NOT NULL, PRIMARY KEY (tenant_id, log_id, entity_id)
+        );
         CREATE TABLE local_batches (
             id TEXT PRIMARY KEY,
             tenant_id TEXT NOT NULL,
             log_id TEXT NOT NULL,
             status TEXT NOT NULL,
             replacement_for TEXT,
+            observed_versions TEXT,
             created_at TEXT DEFAULT (datetime('now')),
             updated_at TEXT DEFAULT (datetime('now'))
         );

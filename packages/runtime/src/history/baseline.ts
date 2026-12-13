@@ -36,7 +36,7 @@ export async function installBaseline(manifest: CheckpointManifest, context: Act
 }
 
 /** Explicit historical inspection/directive fallback, never the ordinary sync path. */
-export async function loadArchivedHistory(): Promise<void> {
-    const context = await requireActiveContext();
+export async function loadArchivedHistory(scope?: Pick<ActiveContext, 'tenantId' | 'logId'>): Promise<void> {
+    const context = scope ?? await requireActiveContext();
     await loadArchivedHistoryWith(createBrowserMaterializerDeps(), context);
 }
