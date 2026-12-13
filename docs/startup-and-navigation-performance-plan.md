@@ -1,0 +1,112 @@
+# Startup and navigation performance plan
+
+Status: phase 1 implemented, not committed, on `perf/warm-start` (stacked on `fix/jst-offline-sync-integrity`). Phases 2–6 not
+started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
+Performance dashboard show the effect after release.
+
+Date: 2026-12-13.
+
+This plan follows [sync-and-history-performance-plan.md](sync-and-history-performance-plan.md). That plan made
+ingestion, saving, queue draining and history fast. This one targets what a person waits for every day: opening the
+app, moving between pages, and seeing a change from another device. It came from a static review of
+`packages/runtime`; every expected gain is reasoning about the code.
+
+## Goal
+
+A previously initialised device opens to its local data without waiting on the network or on schema work it already
+did. Pages show what is visible first. A remote change refreshes only the page data it touched. Targets for a
+representative phone, to check after release, not commitments:
+
+| Moment | Target |
+| --- | ---: |
+| Warm start to useful local data | < 500 ms |
+| Cached page navigation | < 50 ms |
+| Uncached local page navigation | < 150 ms |
+| Realtime event reflected after receipt | < 150 ms |
+| Warm sync with no changes | ≤ 1 network round trip |
+
+## What a warm start does today
+
+1. `bootstrapLocalStore` waits for the selected log, then the storage type, then `activateLogContext`.
+2. `resolveLedgerSession` waits for `GET /session` on every online start of a worker-managed tenant (JST has no
+   `authToken`), before any local work starts.
+3. `setActiveContext` runs `ensureCoreSchema`. `rebuildIfSchemaChanged` runs it again through `deps.ensureSchema`.
+4. With the schema already current, each run still drops and recreates the `projection_events` view, drops six retired
+   indexes, recreates the history index tables and indexes, reads `pragma_table_info('history_actions')` and runs
+   `PRAGMA optimize`, all inside the schema lock that page queries wait behind.
+5. Dynamic entity definitions load in `activateLogContext` and again in `rebuildIfSchemaChangedWith`.
+6. Sync then makes three requests before the socket opens: `getLogMaintenance` (its hourly throttle is in memory, so
+   every reload asks), `getEventPage`, and `getWorkspaceRestoreSupport`.
+
+## Phase 1: warm-start fast path (runtime)
+
+1. **Session in parallel with local work.** Bootstrap starts the session request at once and, while it is in flight,
+   reads the selected log, opens SQLite and checks the schema. The verified session still gates `setActiveContext`, so
+   no scoped row is read before identity is known. The schema check that runs early is the current-version path only,
+   which needs no tenant or log; an older database waits for the session and migrates as before.
+2. **One schema check per tab.** After the current-version path succeeds against the tab's database, later
+   `ensureCoreSchema` calls in that tab return at once. Only the default database and the tenant's approved tables are
+   remembered; tests and other databases always run the full check. Resetting local data reloads the page, which
+   clears it.
+3. **No writes when the schema is current.** The checkpoint tables and view, the query indexes and the history index
+   are described by a fingerprint of their DDL, stored in `schema_meta`. When the stored fingerprint matches and the
+   objects exist (one `sqlite_master` read), none of the statements run. A changed build changes the fingerprint and
+   runs them once. `PRAGMA optimize` leaves the startup path: it runs once a day after the app is idle, and still after
+   a full migration and a large catch-up.
+4. **Dynamic definitions load once.** Bootstrap tells the rebuild check that the schema is ensured and the registry is
+   loaded for this scope; the check reloads only after it rebuilds. A log switch keeps its activation load: the
+   events it ingests before rebuilding may need the new log's definitions.
+
+Verification: `db/schema-migration.test.ts` and `db/entity-scope.test.ts` (a changed fingerprint or a missing object
+still repairs), a case that a failed or mismatched session never activates a context, and `pnpm -C dev check:ts`.
+
+## Phase 2: refresh only what a batch touched
+
+- Modules map their refresh keys to event prefixes in `hearthlog.module.json`; the core does the same for
+  `CORE_REFRESH_KEYS`.
+- Ingestion and local commits return the event types they applied; `invalidateViews` invalidates the matching keys,
+  and `TabChange` carries them to other tabs.
+- Full invalidation stays for rebuilds, schema changes, restores, log switches, baseline installs, unknown prefixes,
+  and modules without the mapping. Modules opt in one by one.
+
+SvelteKit only reruns loaders of the open page, so the gain is the open page not reloading after an unrelated remote
+batch; it is per page, and it is the base for phase 4.
+
+## Phase 3: progressive pages
+
+- Generic entity list: fetch `pageSize + 1` rows and render; publish the exact count as a region afterwards; load
+  reference options when the editor opens; resolve visible reference labels in one `IN (...)` query.
+- Modules adopt `publish(update, region)` (unused by the shell today): Calendar the visible week before month counts,
+  Finance recent transactions before aggregates, Stash first tiles before counts and filter options. One module release
+  each.
+
+## Phase 4: recently visited pages
+
+Replace the single `activeResource` with a small LRU (about eight) keyed by workspace scope and route. Going back shows
+the cached value and refreshes it in the background; phase 2 key sets evict changed entries; a log switch clears all.
+Filters already live in the URL; scroll uses SvelteKit snapshots.
+
+## Phase 5: warm sync
+
+- Persist the maintenance check time in `log_sync_state`.
+- Cache restore support per session, or carry it in session capabilities.
+- Warm start with a cursor: connect the socket from the cursor and skip the first HTTP download; ordered replay and
+  `resynchronizeRealtime` cover gaps. The convergence suite guards contiguous cursor advancement.
+- Prefetch the next event page while projecting the current one.
+- `currentVersionsFor`: one `IN` query instead of one lookup per entity.
+- Start the history index build and planner maintenance when idle.
+
+Batched acknowledgement is not repeated here: deliveries 2 and 5 of the sync plan already made it one transaction and
+added `append-batch-v1`.
+
+## Phase 6: projection snapshots (design note only)
+
+Precomputed, versioned read-model snapshots for new devices would have to match tenant, principal scope, schema
+version, module projection versions and log position, and leave pending local commands untouched. Write it up next to
+S8 of the sync plan; decide only once new-device waits are known to matter.
+
+## Order and release
+
+Phase 1 is one core release. Phases 2 and 3 land first for the core entity list and calendar, then per module.
+Phase 4 needs phase 2. Phase 5 is runtime only and needs no Ledger change. Nothing here authorises a release or a
+deployment.

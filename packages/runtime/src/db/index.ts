@@ -28,6 +28,7 @@ import {
     recreateModuleProjectionTablesFor,
     refreshQueryStatisticsFor,
 } from './schema.js';
+import { SCHEMA_VERSION } from './schema-version.js';
 import type { Database, SchemaMigrationContext } from './types.js';
 
 export type {
@@ -98,16 +99,46 @@ if (process.env.NODE_ENV !== 'production') {
 const { dialect } = sqlocalDb;
 export const db = new Kysely<Database>({ dialect });
 
+/**
+ * Set once this tab has brought its own database to the current schema for the tenant's approved tables. Nothing
+ * drops core tables while a tab runs (resetting local data reloads the page), so later checks in the same tab, such
+ * as a log switch or the rebuild check after activation, have nothing left to do.
+ */
+let currentSchemaVerified = false;
+
+function isTabDatabase(database: Kysely<Database>, approvedTables: ReadonlySet<string>): boolean {
+    return database === db && approvedTables === tenant.approvedEntities.tables;
+}
+
 export async function ensureCoreSchema(
     context?: SchemaMigrationContext,
     database: Kysely<Database> = db,
     approvedTables: ReadonlySet<string> = tenant.approvedEntities.tables,
 ): Promise<void> {
+    const remembered = isTabDatabase(database, approvedTables);
+    if (remembered && currentSchemaVerified) return;
     // Current-version feature reconciliation can change tables too. Inspect
     // and repair inside the same lock used by migrations and read-model rebuilds.
     await withTabLock(SCHEMA_LOCK_NAME, () =>
         migrateCoreSchema(context, database, approvedTables),
     );
+    if (remembered) currentSchemaVerified = true;
+}
+
+/**
+ * Checks this tab's database before the Ledger session is known, so startup does not wait for the network first.
+ * Only a database already at the current version is handled: that path needs no tenant or log. An older database
+ * returns false untouched and migrates once `setActiveContext` has the verified scope.
+ */
+export async function prepareCoreSchema(): Promise<boolean> {
+    if (currentSchemaVerified) return true;
+    return withTabLock(SCHEMA_LOCK_NAME, async () => {
+        if (currentSchemaVerified) return true;
+        if (await getLocalSchemaVersionFor(db) !== SCHEMA_VERSION) return false;
+        await migrateCoreSchema(undefined, db, tenant.approvedEntities.tables);
+        currentSchemaVerified = true;
+        return true;
+    });
 }
 
 export async function recreateModuleProjectionTables(

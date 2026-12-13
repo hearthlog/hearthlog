@@ -167,6 +167,7 @@ export async function rebuildReadModelWith(
 export async function rebuildIfSchemaChangedWith(
     deps: MaterializerDeps,
     scope: MaterializerScope,
+    options: { registryLoaded?: boolean } = {},
 ): Promise<boolean> {
     if (deps.ensureSchema) {
         await deps.ensureSchema(scope);
@@ -174,7 +175,9 @@ export async function rebuildIfSchemaChangedWith(
         await deps.withSchemaLock(() => migrateCoreSchema(scope, deps.db, deps.approvedTables));
     }
 
-    await deps.registry.loadDynamic(scope);
+    // A caller that just activated this scope has loaded its runtime-defined entities already; a rebuild below
+    // loads them again afterwards.
+    if (!options.registryLoaded) await deps.registry.loadDynamic(scope);
 
     return deps.withSchemaLock(async () => {
         const storedVersion = await deps.kv.get<number>(SCHEMA_VERSION_KEY);

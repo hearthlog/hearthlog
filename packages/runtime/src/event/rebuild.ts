@@ -19,10 +19,11 @@ import { withTiming } from '../utils/perf.js';
 import { createBrowserMaterializerDeps } from './browser-engine.js';
 import { entityRegistry } from './registry.js';
 
-export async function rebuildIfSchemaChanged(): Promise<boolean> {
+/** `registryLoaded`: the caller activated the scope (`activateLogContext`), which loaded its dynamic entities. */
+export async function rebuildIfSchemaChanged(options: { registryLoaded?: boolean } = {}): Promise<boolean> {
     return withTiming('rebuild', 'rebuildIfSchemaChanged', async () => {
         const context = await requireActiveContext();
-        return rebuildIfSchemaChangedWith(createBrowserMaterializerDeps(), context);
+        return rebuildIfSchemaChangedWith(createBrowserMaterializerDeps(), context, options);
     }, { currentVersion: SCHEMA_VERSION });
 }
 
