@@ -11,6 +11,42 @@ const pendingRenders = new Set<Promise<void>>();
 let activeResource: PageResource<any> | undefined;
 let hasRenderedPage = false;
 
+/**
+ * Recently visited pages, most recent last. Going back to one shows its last data at once while it loads again in
+ * the background. An entry leaves when a change it may show is applied (see `forgetChangedPages`), when the workspace
+ * (tenant and log) changes, or when it is the oldest of more than `RECENT_PAGE_LIMIT`.
+ */
+const RECENT_PAGE_LIMIT = 8;
+const recentPages = new Map<string, PageResource<any>>();
+let recentScope: string | undefined;
+
+function recentPage<T>(key: string, create: () => PageResource<T>): PageResource<T> {
+    const scope = get(workspaceReadiness).key;
+    if (recentScope !== scope) {
+        recentPages.clear();
+        recentScope = scope;
+    }
+    const resource = (recentPages.get(key) as PageResource<T> | undefined) ?? create();
+    // Re-insert so iteration order stays least recent first.
+    recentPages.delete(key);
+    recentPages.set(key, resource);
+    while (recentPages.size > RECENT_PAGE_LIMIT) {
+        const oldest = recentPages.keys().next().value!;
+        recentPages.delete(oldest);
+    }
+    return resource;
+}
+
+/**
+ * Forget recently visited pages other than the open one that may show these refresh keys, or all of them for `'all'`.
+ * The open page reloads through SvelteKit's own invalidation.
+ */
+export function forgetChangedPages(affects: (route: string) => boolean): void {
+    for (const [key, resource] of recentPages) {
+        if (resource !== activeResource && affects(resource.route)) recentPages.delete(key);
+    }
+}
+
 export class PageResource<T> {
     value = $state.raw<T>();
     error = $state.raw<unknown>(null);
@@ -119,8 +155,8 @@ export function deferPage<T>(event: RouteEvent, initial: NoInfer<T>, loader: (pu
     const route = `${url.pathname}${url.search}`;
     const key = `${get(workspaceReadiness).key}:${route}`;
     if (activeResource?.key !== key) {
-        activeResource?.measurement.finish();
-        activeResource = new PageResource<T>(key, route, initial);
+        activeResource?.measurement?.finish();
+        activeResource = recentPage(key, () => new PageResource<T>(key, route, initial));
     }
     const resource = activeResource as PageResource<T>;
     // parent() itself is immediate; never await the parent's deferred payload
@@ -151,8 +187,8 @@ export function deferLocalPage<T>(url: URL, initial: NoInfer<T>, loader: () => P
     const route = `${url.pathname}${url.search}`;
     const key = `local:${route}`;
     if (activeResource?.key !== key) {
-        activeResource?.measurement.finish();
-        activeResource = new PageResource<T>(key, route, initial, false);
+        activeResource?.measurement?.finish();
+        activeResource = recentPage(key, () => new PageResource<T>(key, route, initial, false));
     }
     const resource = activeResource as PageResource<T>;
     resource.load(loader);

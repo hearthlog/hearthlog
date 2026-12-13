@@ -50,6 +50,12 @@
     let referencedBy = $derived(
         (data.referencedBy ?? {}) as Record<string, ReferencedByResult>,
     );
+    /** Labels of the references the shown rows hold, read with the rows. */
+    let rowReferenceLabels = $derived(
+        (data.referenceLabels ?? {}) as Record<string, Record<string, string>>,
+    );
+    /** The rows arrive before the exact count and the editor's choices. */
+    const rowsReady = $derived(!resource.isRegionLoading("rows"));
     let totalRows = $derived((data.totalRows ?? 0) as number);
     let totalPages = $derived((data.totalPages ?? 1) as number);
 
@@ -93,22 +99,28 @@
             string,
             Array<{ id: string; label: string }>
         >;
+        referenceLabels: Record<string, Record<string, string>>;
         totalRows: number;
         totalPages: number;
     } | null>(null);
     $effect(() => {
-        if (resource.loading) return;
+        if (!rowsReady) return;
+        const previous = untrack(() => viewSnapshot);
         viewSnapshot = {
             entityType,
             entities,
             fields,
             referencedBy,
-            referenceOptions,
+            // Until this load's choices arrive, the editor keeps the last ones for the same type.
+            referenceOptions: resource.loading && previous?.entityType.name === entityType.name
+                ? previous.referenceOptions
+                : referenceOptions,
+            referenceLabels: rowReferenceLabels,
             totalRows,
             totalPages,
         };
     });
-    const isStale = $derived(resource.loading && viewSnapshot !== null);
+    const isStale = $derived(!rowsReady && viewSnapshot !== null);
     const effectiveEntities = $derived(
         isStale ? (viewSnapshot?.entities ?? []) : entities,
     );
@@ -119,7 +131,10 @@
         isStale ? (viewSnapshot?.referencedBy ?? {}) : referencedBy,
     );
     const effectiveReferenceOptions = $derived(
-        isStale ? (viewSnapshot?.referenceOptions ?? {}) : referenceOptions,
+        isStale || resource.loading ? (viewSnapshot?.referenceOptions ?? {}) : referenceOptions,
+    );
+    const effectiveRowLabels = $derived(
+        isStale ? (viewSnapshot?.referenceLabels ?? {}) : rowReferenceLabels,
     );
     const effectiveTotalRows = $derived(
         isStale ? (viewSnapshot?.totalRows ?? 0) : totalRows,
@@ -139,6 +154,10 @@
             labels[fieldName] = Object.fromEntries(
                 options.map((option) => [String(option.id), option.label]),
             );
+        }
+        // The rows' own labels cover references past the editor's first hundred choices.
+        for (const [fieldName, rowLabels] of Object.entries(effectiveRowLabels)) {
+            labels[fieldName] = { ...labels[fieldName], ...rowLabels };
         }
         return labels;
     });
@@ -502,7 +521,7 @@
                         pagination={tablePagination}
                         sorting={tableSorting}
                         onSortingChange={selectSorting}
-                        isLoading={resource.loading && !isStale}
+                        isLoading={!rowsReady && !isStale}
                         emptyContent={emptyAddRecord}
                         testId="entity-table"
                         scrollTestId="entity-table-scroll"

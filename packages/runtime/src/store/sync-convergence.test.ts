@@ -79,6 +79,7 @@ vi.mock('../ledger/index.js', async () => {
         async getLogMaintenance() { return state.maintenance; }
         async getActionMetadataSupport() { return false; }
         async getWorkspaceRestoreSupport() { return false; }
+        async getSession() { return {}; }
         async getEventPage(_log: string, after: number) {
             state.readCursors.push(after);
             return state.events.filter(e => e.version > after).slice(0, 512);
@@ -704,6 +705,42 @@ describe('real local persistence and sync convergence', () => {
             expect(a.sqlite.prepare("SELECT notes FROM calendar_events WHERE id='ce-2'").get()).toEqual({ notes: '2' });
             expect(state.readCursors).toEqual([0]);
             await new Promise((resolve) => setTimeout(resolve, 200));
+        });
+
+        it('catches up a warm device over the socket alone, without an event-page request', async () => {
+            const { runSyncCoordinator, stopRealtime, syncStatus } = await import('./sync.svelte.js');
+            const a = client(); state.database = a.database;
+            state.events = [event(1)]; state.readCursors = []; state.sockets = [];
+            syncStatus.isOnline = true;
+            await runSyncCoordinator('startup');
+            await stopRealtime();
+            expect(state.readCursors).toEqual([0]);
+            state.realtimeEnabled = true;
+            state.events.push(event(2));
+            await runSyncCoordinator('startup');
+            await expect.poll(() => state.sockets.length).toBe(1);
+            const socket = state.sockets[0];
+            expect(socket.cursor).toBe(1);
+            socket.handlers.get('event')!(event(2));
+            socket.handlers.get('ready')!(2);
+            await expect.poll(() => a.sqlite.prepare('SELECT COUNT(*) AS n FROM raw_events').get()).toEqual({ n: 2 });
+            expect(state.readCursors).toEqual([0]);
+        });
+
+        it('falls back to HTTP at once when a warm socket closes before it is ready', async () => {
+            const { runSyncCoordinator, stopRealtime, syncStatus } = await import('./sync.svelte.js');
+            const a = client(); state.database = a.database;
+            state.events = [event(1)]; state.readCursors = []; state.sockets = [];
+            syncStatus.isOnline = true;
+            await runSyncCoordinator('startup');
+            await stopRealtime();
+            state.realtimeEnabled = true;
+            state.events.push(event(2));
+            await runSyncCoordinator('startup');
+            await expect.poll(() => state.sockets.length).toBe(1);
+            state.sockets[0].handlers.get('close')!();
+            await expect.poll(() => a.sqlite.prepare('SELECT COUNT(*) AS n FROM raw_events').get()).toEqual({ n: 2 });
+            expect(state.readCursors).toEqual([0, 1]);
         });
 
         it('returns to paginated HTTP recovery when the socket gap is too large', async () => {

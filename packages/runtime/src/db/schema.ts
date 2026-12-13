@@ -241,10 +241,14 @@ export async function migrateCoreSchema(
     await sql.raw(SCHEMA_META_DDL).execute(database);
     const schema = await inspectCoreSchema(database, approvedTables);
     if (schema.user_version === SCHEMA_VERSION) {
-        // A current version alone does not prove snapshot support was initialized.
-        await createCheckpointTables(database);
-        await createQueryIndexes(database);
-        await refreshQueryStatisticsFor(database);
+        // A current version alone does not prove snapshot support was initialized. Its DDL only runs when this
+        // build's support objects differ from the ones recorded, or one of them is missing: a warm start writes
+        // nothing to sqlite_master. Planner statistics are refreshed off the startup path (`db/bootstrap.ts`).
+        if (!await supportSchemaCurrent(database)) {
+            await createCheckpointTables(database);
+            await createQueryIndexes(database);
+            await markSupportSchemaCurrent(database);
+        }
         if (schema.healthy) return;
         // Feature sets can change between builds without a schema version
         // bump: reconcile when the actual schema differs. Dropping is safe —
@@ -346,23 +350,32 @@ export async function migrateCoreSchema(
 
     await createCheckpointTables(database);
     await createQueryIndexes(database);
+    await markSupportSchemaCurrent(database);
     await validateCoreSchema(database, approvedTables);
     await repairStoredProgress(database);
     await sql.raw(`PRAGMA user_version = ${SCHEMA_VERSION}`).execute(database);
     await refreshQueryStatisticsFor(database);
 }
 
+/** Indexes from earlier builds that later ones replaced. */
+const RETIRED_QUERY_INDEXES = ['idx_raw_events_type', 'idx_raw_events_entity_id', 'idx_raw_events_timestamp',
+    'idx_raw_events_type_ts', 'idx_raw_events_entity_version', 'idx_raw_events_log_version'] as const;
+
+const QUERY_INDEX_DDL = [
+    'CREATE INDEX IF NOT EXISTS idx_raw_events_scope_type ON raw_events (tenant_id, log_id, type)',
+    'CREATE INDEX IF NOT EXISTS idx_outbox_operations_batch ON outbox_operations (batch_id, status)',
+] as const;
+
 /**
- * Indexes for queries that run on every save or sync cycle. Created on every start (each is a no-op once present),
- * so existing databases get them without a schema version change or a rebuild.
+ * Indexes for queries that run on every save or sync cycle. Created whenever the support fingerprint changes (each
+ * is a no-op once present), so existing databases get them without a schema version change or a rebuild.
  */
 export async function createQueryIndexes(database: Kysely<Database>): Promise<void> {
-    await sql`CREATE INDEX IF NOT EXISTS idx_raw_events_scope_type ON raw_events (tenant_id, log_id, type)`.execute(database);
-    for (const index of ['idx_raw_events_type', 'idx_raw_events_entity_id', 'idx_raw_events_timestamp',
-        'idx_raw_events_type_ts', 'idx_raw_events_entity_version', 'idx_raw_events_log_version']) {
+    await sql.raw(QUERY_INDEX_DDL[0]).execute(database);
+    for (const index of RETIRED_QUERY_INDEXES) {
         await sql.raw(`DROP INDEX IF EXISTS "${index}"`).execute(database);
     }
-    await sql`CREATE INDEX IF NOT EXISTS idx_outbox_operations_batch ON outbox_operations (batch_id, status)`.execute(database);
+    for (const ddl of QUERY_INDEX_DDL.slice(1)) await sql.raw(ddl).execute(database);
     const [table, ...rest] = HISTORY_INDEX_DDL;
     await sql.raw(table!).execute(database);
     const { rows: columns } = await sql<{ name: string }>`SELECT name FROM pragma_table_info('history_actions')`.execute(database);
@@ -386,24 +399,70 @@ export async function refreshQueryStatisticsFor(database: Kysely<Database>): Pro
     }
 }
 
-export async function createCheckpointTables(database: Kysely<Database>): Promise<void> {
-    await sql`CREATE TABLE IF NOT EXISTS log_baselines (
+const CHECKPOINT_DDL = [
+    `CREATE TABLE IF NOT EXISTS log_baselines (
         tenant_id TEXT NOT NULL, log_id TEXT NOT NULL, through_version INTEGER NOT NULL,
         manifest TEXT NOT NULL, PRIMARY KEY(tenant_id, log_id)
-    )`.execute(database);
-    await sql`CREATE TABLE IF NOT EXISTS checkpoint_events AS SELECT * FROM raw_events WHERE 0`.execute(database);
-    await sql`CREATE UNIQUE INDEX IF NOT EXISTS checkpoint_event_identity ON checkpoint_events(tenant_id, log_id, id)`.execute(database);
-    await sql`CREATE INDEX IF NOT EXISTS checkpoint_event_entity ON checkpoint_events(tenant_id, log_id, entity_id, entity_version)`.execute(database);
-    await sql`CREATE INDEX IF NOT EXISTS checkpoint_event_type ON checkpoint_events(tenant_id, log_id, type)`.execute(database);
-    await sql`CREATE TABLE IF NOT EXISTS checkpoint_claims (
+    )`,
+    'CREATE TABLE IF NOT EXISTS checkpoint_events AS SELECT * FROM raw_events WHERE 0',
+    'CREATE UNIQUE INDEX IF NOT EXISTS checkpoint_event_identity ON checkpoint_events(tenant_id, log_id, id)',
+    'CREATE INDEX IF NOT EXISTS checkpoint_event_entity ON checkpoint_events(tenant_id, log_id, entity_id, entity_version)',
+    'CREATE INDEX IF NOT EXISTS checkpoint_event_type ON checkpoint_events(tenant_id, log_id, type)',
+    `CREATE TABLE IF NOT EXISTS checkpoint_claims (
         tenant_id TEXT NOT NULL, log_id TEXT NOT NULL, entity_id TEXT NOT NULL, current_version INTEGER NOT NULL,
         log_version INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(tenant_id, log_id, entity_id)
-    )`.execute(database);
-    await sql`DROP VIEW IF EXISTS projection_events`.execute(database);
-    await sql`CREATE VIEW projection_events AS
+    )`,
+] as const;
+
+const PROJECTION_EVENTS_VIEW_DDL = `CREATE VIEW projection_events AS
         SELECT * FROM raw_events UNION ALL SELECT seed.* FROM checkpoint_events seed
         WHERE NOT EXISTS (SELECT 1 FROM raw_events raw WHERE raw.tenant_id = seed.tenant_id AND raw.log_id = seed.log_id AND raw.id = seed.id AND raw.projection_state = 'effective')
+    `;
+
+export async function createCheckpointTables(database: Kysely<Database>): Promise<void> {
+    for (const ddl of CHECKPOINT_DDL) await sql.raw(ddl).execute(database);
+    await sql`DROP VIEW IF EXISTS projection_events`.execute(database);
+    await sql.raw(PROJECTION_EVENTS_VIEW_DDL).execute(database);
+}
+
+const SUPPORT_SCHEMA_KEY = 'support-schema';
+
+/** Objects `createCheckpointTables` and `createQueryIndexes` leave behind; all must exist for the fast path. */
+const SUPPORT_SCHEMA_OBJECTS = [
+    'log_baselines', 'checkpoint_events', 'checkpoint_event_identity', 'checkpoint_event_entity',
+    'checkpoint_event_type', 'checkpoint_claims', 'projection_events', 'idx_raw_events_scope_type',
+    'idx_outbox_operations_batch', 'history_actions', 'history_index_state',
+] as const;
+
+/** FNV-1a over the support DDL: any edit to it, in this file or the history index, runs it again once. */
+export const SUPPORT_SCHEMA_FINGERPRINT = (() => {
+    const text = JSON.stringify([
+        CHECKPOINT_DDL, PROJECTION_EVENTS_VIEW_DDL, RETIRED_QUERY_INDEXES, QUERY_INDEX_DDL,
+        HISTORY_INDEX_DDL, HISTORY_INDEX_ADDED_COLUMNS, SUPPORT_SCHEMA_OBJECTS,
+    ]);
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < text.length; index += 1) {
+        hash ^= text.charCodeAt(index);
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return `${hash.toString(16)}:${text.length}`;
+})();
+
+/** One read: the recorded fingerprint matches this build and every support object exists. */
+export async function supportSchemaCurrent(database: Kysely<Database>): Promise<boolean> {
+    const result = await sql<{ current: number }>`
+        SELECT (SELECT value FROM schema_meta WHERE key = ${SUPPORT_SCHEMA_KEY}) = ${SUPPORT_SCHEMA_FINGERPRINT}
+            AND (SELECT COUNT(*) FROM sqlite_master
+                WHERE name IN (SELECT value FROM json_each(${JSON.stringify(SUPPORT_SCHEMA_OBJECTS)})))
+                = ${SUPPORT_SCHEMA_OBJECTS.length} AS current
     `.execute(database);
+    return Boolean(result.rows[0]?.current);
+}
+
+async function markSupportSchemaCurrent(database: Kysely<Database>): Promise<void> {
+    await database.insertInto('schema_meta').values({ key: SUPPORT_SCHEMA_KEY, value: SUPPORT_SCHEMA_FINGERPRINT })
+        .onConflict((conflict) => conflict.column('key').doUpdateSet({ value: SUPPORT_SCHEMA_FINGERPRINT }))
+        .execute();
 }
 
 async function createScopedSupportTables(database: Kysely<Database>): Promise<void> {

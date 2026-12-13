@@ -1,4 +1,4 @@
-import { deferPage } from '@hearthlog/runtime/runtime/page-data.svelte.js';
+import { deferPage, type PagePublisher } from '@hearthlog/runtime/runtime/page-data.svelte.js';
 import {
     calendarMonthBounds,
     parseCalendarMonth,
@@ -9,13 +9,14 @@ import type { CalendarSourcePreference } from '@hearthlog/runtime/calendar/group
 import type { CalendarSourceCounts, CalendarSourceInfo } from '@hearthlog/contracts/calendar/types';
 import { eventLogFilename } from '@hearthlog/runtime/store/event-log.svelte.js';
 import { queryDatabase } from '@hearthlog/runtime/db/read-repositories.js';
+import type { CalendarEvent } from '@hearthlog/runtime/db/calendar.js';
 import { appClock } from '@hearthlog/runtime/runtime/view.js';
 import { tenant } from '@hearthlog/contracts/tenant/config';
 import { MODULE_REFRESH_KEYS } from '#generated/modules';
 import type { LoadEvent } from '@sveltejs/kit';
 type PageLoad = (event: LoadEvent) => unknown;
 
-const loadData = async ({ url }: Parameters<PageLoad>[0]) => {
+const loadData = async ({ url }: Parameters<PageLoad>[0], publish: PagePublisher<CalendarPageData>) => {
     const boundaryNow = await appClock.ready();
     // The endless grid reads its weeks as they scroll into view; the page
     // loads what spans them and the counts for the month it opens at.
@@ -26,6 +27,8 @@ const loadData = async ({ url }: Parameters<PageLoad>[0]) => {
     const sourcePreference = await getCalendarSourcePreference(
         eventLogFilename.value ?? '',
     );
+    // The week grid reads its own weeks with this filter; it need not wait for sources, counts and pinned events.
+    publish({ month, today, sourcePreference, effectiveNow: boundaryNow.toISOString() }, 'grid');
 
     const [sources, monthCounts, pinnedEvents] = await queryDatabase(async (repositories) => {
         const [sources, monthCounts, pinnedEvents] = await Promise.all([
@@ -51,7 +54,15 @@ const loadData = async ({ url }: Parameters<PageLoad>[0]) => {
     };
 };
 
-type CalendarPageData = Awaited<ReturnType<typeof loadData>>;
+type CalendarPageData = {
+    month: ReturnType<typeof parseCalendarMonth>;
+    today: string;
+    sources: CalendarSourceInfo[];
+    monthCounts: CalendarSourceCounts;
+    pinnedEvents: CalendarEvent[];
+    sourcePreference: CalendarSourcePreference | null;
+    effectiveNow: string;
+};
 
 export const load = ((event) => {
     event.depends('app:calendar');
@@ -72,6 +83,6 @@ export const load = ((event) => {
             sourcePreference: null as CalendarSourcePreference | null,
             effectiveNow: new Date().toISOString(),
         } as CalendarPageData,
-        () => loadData(event),
+        (publish) => loadData(event, publish),
     );
 }) satisfies PageLoad;

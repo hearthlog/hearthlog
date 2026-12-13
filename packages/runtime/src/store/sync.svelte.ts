@@ -1,7 +1,7 @@
 import { baselineVersion, directivesReachBehind, installBaseline, loadArchivedHistory, REPLAY_DIRECTIVES } from '../history/baseline.js';
-import { waitForPageUpdates } from '../runtime/page-data.svelte.js';
+import { forgetChangedPages, waitForPageUpdates } from '../runtime/page-data.svelte.js';
 import { pageVisible } from '../runtime/visibility.js';
-import { announceInvalidation } from '../runtime/invalidation.js';
+import { announceInvalidation, onInvalidation } from '../runtime/invalidation.js';
 import { measurementMetadata } from '../utils/perf.js';
 import { launch } from './launch-history.js';
 import { invalidate } from '$app/navigation';
@@ -30,7 +30,6 @@ import {
     AccessSessionExpiredError,
     requestAccessReauthentication,
 } from '../access/session.js';
-import { versionTracker } from '../ledger/version-tracker-singleton.js';
 import { notifyEventsChanged } from './events.svelte.js';
 import { markWorkspaceMoved, movedDestination, movedWorkspace } from './moved.svelte.js';
 import { get as getKv, del as delKv } from '../db/kv.js';
@@ -73,7 +72,7 @@ import {
     withExclusiveSyncLock,
     type SyncTrigger,
 } from './sync-coordinator.js';
-import { SYNC_INVALIDATION_TARGETS } from './sync-invalidation.js';
+import { pagesAffectedBy, refreshTargetsFor } from './sync-invalidation.js';
 import { describeClashes, findClashes, type EntityClash } from './conflict-merge.js';
 import {
     holdTabLock,
@@ -92,6 +91,14 @@ import { ensureHistoryIndex } from '../history/action-index.js';
 const UPLOAD_DEBOUNCE_MS = 100;
 const REALTIME_INVALIDATION_DEBOUNCE_MS = 150;
 const REALTIME_HEALTH_RECOVERY_MS = 5_000;
+
+/** Background work that must not compete with the first page's queries: run it once the browser is idle. */
+function whenIdle(task: () => void): void {
+    const idle = (globalThis as { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number })
+        .requestIdleCallback;
+    if (idle) idle(task, { timeout: 5_000 });
+    else setTimeout(task, 0);
+}
 
 export type SyncLogType =
     | 'upload'
@@ -309,18 +316,37 @@ export async function getSyncLogCount(): Promise<number> {
     return Number(result?.count ?? 0);
 }
 
-function announceChange(kind: TabChangeKind): void {
+/** `eventTypes`: what a commit or ingest applied; left out, receivers refresh every page. */
+function announceChange(kind: TabChangeKind, eventTypes?: Iterable<string>): void {
+    const types = eventTypes ? [...new Set(eventTypes)] : undefined;
     void requireActiveContext()
-        .then((context) => postTabChange({ kind, tenantId: context.tenantId, logId: context.logId }))
+        .then((context) => postTabChange({
+            kind, tenantId: context.tenantId, logId: context.logId, ...(types ? { eventTypes: types } : {}),
+        }))
         .catch(() => undefined);
 }
 
 let remoteChangePending = false;
 
+/** Event types applied since the last refresh, or 'all' once anything needs every page refreshed. */
+let pendingRefresh: Set<string> | 'all' = new Set();
+
+/** Record what the next refresh must cover. Every schedule or flush of the refresh queue follows a call to this. */
+function markRefresh(eventTypes: Iterable<string> | 'all'): void {
+    if (pendingRefresh === 'all') return;
+    if (eventTypes === 'all') {
+        pendingRefresh = 'all';
+        return;
+    }
+    for (const type of eventTypes) pendingRefresh.add(type);
+}
+
 const syncRefreshQueue = new CoalescedTaskQueue(async () => {
+    const pending = pendingRefresh;
+    pendingRefresh = new Set();
     await updatePendingCount();
     try {
-        await invalidateViews();
+        await invalidateViews(refreshTargetsFor(pending));
     } finally {
         notifyEventsChanged({ routesInvalidated: true });
     }
@@ -339,6 +365,7 @@ async function handleTabChange(change: TabChange): Promise<void> {
         // The registry of runtime-defined entities lives in memory per tab.
         await loadDynamicEntityTypes();
     }
+    markRefresh(change.kind === 'rebuild' || change.kind === 'schema' || !change.eventTypes ? 'all' : change.eventTypes);
     if (!pageVisible()) {
         remoteChangePending = true;
         return;
@@ -347,17 +374,19 @@ async function handleTabChange(change: TabChange): Promise<void> {
 }
 
 if (typeof window !== 'undefined') {
+    // Every refresh by key (sync, other tabs, log tools, undo) also retires recently visited pages that show it.
+    onInvalidation((keys) => forgetChangedPages(pagesAffectedBy(keys)));
     onTabChange((change) => {
         void handleTabChange(change).catch((error) => console.warn('[Sync] Could not apply a change from another tab', error));
     });
 }
 
-async function invalidateViews(): Promise<void> {
+async function invalidateViews(targets: readonly string[]): Promise<void> {
     await withTiming('ui', 'invalidateTargets', async () => {
-        announceInvalidation(SYNC_INVALIDATION_TARGETS);
-        await Promise.all(SYNC_INVALIDATION_TARGETS.map((target) => invalidate(target)));
+        announceInvalidation(targets);
+        await Promise.all(targets.map((target) => invalidate(target)));
         await waitForPageUpdates();
-    }, { ...measurementMetadata(), kind: 'refresh', baselineMetric: 'invalidationCost', route: typeof location === 'undefined' ? '' : location.pathname, targetCount: SYNC_INVALIDATION_TARGETS.length });
+    }, { ...measurementMetadata(), kind: 'refresh', baselineMetric: 'invalidationCost', route: typeof location === 'undefined' ? '' : location.pathname, targetCount: targets.length });
 }
 
 function scheduleRealtimeInvalidation(): void {
@@ -526,6 +555,7 @@ export async function loadStoredLogSnapshot(
     await activateCurrentReadTarget();
     syncStatus.lastSyncedAt = storedEvents.length > 0 ? new Date() : null;
     await updatePendingCount();
+    markRefresh('all');
     await syncRefreshQueue.flush();
     clearSyncError();
 }
@@ -560,6 +590,33 @@ async function localDirectivesBlockBaseline(context: { tenantId: string; logId: 
 const MAINTENANCE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const maintenanceCheckedAt = new Map<string, number>();
 
+/** Kept in `schema_meta` too, so a reload within the hour does not ask again. */
+function maintenanceCheckKey(context: { tenantId: string; logId: string }): string {
+    return `maintenance-checked:${context.tenantId}:${context.logId}`;
+}
+
+async function lastMaintenanceCheck(context: { tenantId: string; logId: string }): Promise<number> {
+    const remembered = maintenanceCheckedAt.get(context.logId);
+    if (remembered !== undefined) return remembered;
+    const stored = await db.selectFrom('schema_meta').select('value')
+        .where('key', '=', maintenanceCheckKey(context)).executeTakeFirst();
+    const checkedAt = Number(stored?.value ?? 0) || 0;
+    maintenanceCheckedAt.set(context.logId, checkedAt);
+    return checkedAt;
+}
+
+async function recordMaintenanceCheck(context: { tenantId: string; logId: string }): Promise<void> {
+    const now = Date.now();
+    maintenanceCheckedAt.set(context.logId, now);
+    const value = String(now);
+    await db.insertInto('schema_meta').values({ key: maintenanceCheckKey(context), value })
+        .onConflict((conflict) => conflict.column('key').doUpdateSet({ value })).execute();
+}
+
+async function maintenanceDue(context: { tenantId: string; logId: string }, cursor: number): Promise<boolean> {
+    return cursor === 0 || Date.now() - await lastMaintenanceCheck(context) >= MAINTENANCE_CHECK_INTERVAL_MS;
+}
+
 async function download(options: { checkMaintenance?: boolean } = {}): Promise<number> {
     return withTiming('sync', 'download', async () => {
         const logId = await ensureSelectedContext();
@@ -570,12 +627,11 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         if (firstOfLaunch) launch.note({ logVersionAtStart: cursor });
         // A new device, a socket sent back to HTTP (possibly below an archived prefix), or an hour since the last
         // look: only then does a download ask whether a newer snapshot exists.
-        const due = options.checkMaintenance || cursor === 0
-            || Date.now() - (maintenanceCheckedAt.get(logId) ?? 0) >= MAINTENANCE_CHECK_INTERVAL_MS;
+        const due = options.checkMaintenance || await maintenanceDue(context, cursor);
         await assertActiveScope(context);
         const maintenance = due ? await getLedgerClient().getLogMaintenance(logId) : null;
         await assertActiveScope(context);
-        if (due) maintenanceCheckedAt.set(logId, Date.now());
+        if (due) await recordMaintenanceCheck(context);
         let installedBaseline = false;
         const checkpoint = maintenance?.checkpoint;
         // Adopt a newer snapshot even when this device is already caught up, so its accepted prefix shrinks to the
@@ -595,17 +651,31 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
             }
         }
         let downloaded = 0;
+        const downloadedTypes = new Set<string>();
         const pagesStarted = performance.now();
+        // While a full page is projected, the next one is already on its way; it is used only when projection ended
+        // exactly where the prefetch started.
+        let prefetched: { after: number; page: Promise<StoredEvent[]> } | null = null;
         while (true) {
             await assertActiveScope(context);
-            const storedEvents = await getLedgerClient().getEventPage(logId, cursor, 512);
+            const storedEvents: StoredEvent[] = prefetched?.after === cursor
+                ? await prefetched.page
+                : await getLedgerClient().getEventPage(logId, cursor, 512);
+            prefetched = null;
             await assertActiveScope(context);
             if (storedEvents.length === 0) break;
+            if (storedEvents.length === 512) {
+                const after: number = storedEvents.at(-1)!.version;
+                const page = getLedgerClient().getEventPage(logId, after, 512);
+                void page.catch(() => undefined);
+                prefetched = { after, page };
+            }
             await handleIncomingStoredEvents(storedEvents, {}, context);
             const next = await getLocalHeadVersion(context);
             if (next <= cursor) throw new Error('Ledger download did not fill the next event-log position');
             cursor = next;
             downloaded += storedEvents.length;
+            for (const event of storedEvents) downloadedTypes.add(event.type);
             eventSocket?.acknowledge(cursor);
             if (storedEvents.length < 512) break;
         }
@@ -622,21 +692,32 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         // A large catch-up changes table sizes the most; give the planner current statistics.
         if (installedBaseline || downloaded >= LARGE_DOWNLOAD_EVENTS) await refreshQueryStatistics();
         // Build Log history's index in the background, so opening the panel does not wait for it.
-        void ensureHistoryIndex((query) => query.execute(db), context)
-            .catch((error) => console.warn('[Sync] Could not prepare Log history', error));
+        whenIdle(() => void ensureHistoryIndex((query) => query.execute(db), context)
+            .catch((error) => console.warn('[Sync] Could not prepare Log history', error)));
         if (downloaded === 0 && !installedBaseline) return 0;
         await addSyncLogEntry('download', installedBaseline ? `Loaded snapshot and ${downloaded} events` : `Downloaded ${downloaded} events`, `Through version ${cursor}`);
+        // A snapshot replaces the read model wholesale; otherwise only pages showing what arrived refresh.
+        markRefresh(installedBaseline ? 'all' : downloadedTypes);
         await syncRefreshQueue.flush();
-        announceChange('ingest');
+        announceChange('ingest', installedBaseline ? undefined : downloadedTypes);
         return downloaded;
     });
 }
 
 async function currentVersionsFor(events: PendingBatchEvent[]): Promise<Map<string, number>> {
     const versions = new Map<string, number>();
-    for (const entityId of new Set(events.map((event) => event.entityId))) {
-        const version = await versionTracker.getCurrentVersion(entityId);
-        if (version !== null) versions.set(entityId, version);
+    const entityIds = [...new Set(events.map((event) => event.entityId))];
+    if (entityIds.length === 0) return versions;
+    const context = await requireActiveContext();
+    // One read per chunk instead of one per entity; SQLite's default variable limit is far above the chunk.
+    for (let start = 0; start < entityIds.length; start += 500) {
+        const rows = await db.selectFrom('entity_versions')
+            .select(['entity_id', 'current_version'])
+            .where('tenant_id', '=', context.tenantId)
+            .where('log_id', '=', context.logId)
+            .where('entity_id', 'in', entityIds.slice(start, start + 500))
+            .execute();
+        for (const row of rows) if (row.current_version !== null) versions.set(row.entity_id, row.current_version);
     }
     return versions;
 }
@@ -746,7 +827,7 @@ async function executeOperation(context: ActiveContext, operation: DurableOperat
         eventSocket?.acknowledge(through);
         if (through < response.newVersion) await download();
         await addSyncLogEntry('upload', `Uploaded ${response.events.length} events`, `requestId: ${operation.requestId}`);
-        announceChange('ingest');
+        announceChange('ingest', response.events.map((event) => event.type));
         return 'synced';
     } catch (error) {
         await assertActiveScope(context);
@@ -938,8 +1019,10 @@ async function handleRealtimeEvents(): Promise<void> {
         await addSyncLogEntry('ws_receive', batch.length === 1
             ? `Received event v${last.version}: ${last.type}`
             : `Received ${batch.length} events through v${last.version}`);
+        const types = batch.map((event) => event.type);
+        markRefresh(types);
         scheduleRealtimeInvalidation();
-        announceChange('ingest');
+        announceChange('ingest', types);
     } catch (error) {
         restartRealtimeAfterFailure(socket);
         await addSyncLogEntry('error', 'Failed to process WebSocket event', error instanceof Error ? error.message : String(error));
@@ -964,6 +1047,7 @@ function enqueueRealtimeEvent(storedEvent: StoredEvent): void {
 }
 
 async function handleRealtimeReady(headVersion: number): Promise<void> {
+    awaitingWarmReady = false;
     const localHead = await getLocalHeadVersion();
     if (localHead < headVersion) {
         await resynchronizeRealtime(headVersion, 'gap_too_large');
@@ -1058,11 +1142,26 @@ async function openRealtime(catchUpScope: string | null = null): Promise<void> {
         // A completed coordinator catch-up already supplies this scope's cursor.
         // Ordered socket replay covers the connection gap; oversized gaps still
         // return to HTTP through resynchronizeRealtime.
-        if (catchUpScope !== scopeKey(await requireActiveContext())) await download();
+        const scope = scopeKey(await requireActiveContext());
+        const warm = warmSocketScope === scope;
+        warmSocketScope = null;
+        if (catchUpScope !== scope && !warm) await download();
         await getLedgerClient().getWorkspaceRestoreSupport();
         // The lease may have been given up while this was waiting on the network.
         if (generation !== realtimeGeneration) return;
-        await connectRealtime(logId, generation);
+        if (!warm) {
+            await connectRealtime(logId, generation);
+            return;
+        }
+        // Nothing was downloaded: until the socket reports ready, any failure falls back to HTTP at once.
+        awaitingWarmReady = true;
+        try {
+            await connectRealtime(logId, generation);
+        } catch (error) {
+            awaitingWarmReady = false;
+            await download();
+            throw error;
+        }
     })();
     try {
         await openingRealtime;
@@ -1088,6 +1187,7 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
     });
     socket.on('error', (error: Error) => {
         realtimeHealthy = false;
+        fallBackFromWarmSocket();
         syncStatus.isLedgerReachable = false;
         void addSyncLogEntry('ws_error', 'WebSocket error', error.message);
         probeAccessAfterRealtimeFailure();
@@ -1095,6 +1195,7 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
     });
     socket.on('close', () => {
         realtimeHealthy = false;
+        fallBackFromWarmSocket();
         void addSyncLogEntry('ws_close', 'WebSocket disconnected');
         if (!realtimeStopRequested) {
             probeAccessAfterRealtimeFailure();
@@ -1123,6 +1224,32 @@ async function closeSocket(): Promise<void> {
     realtimeStopRequested = false;
 }
 
+/** The scope whose launch catch-up was left to the socket's replay; `openRealtime` skips its download for it. */
+let warmSocketScope: string | null = null;
+/** A warm start's socket has not reported ready yet: nothing has been downloaded this launch. */
+let awaitingWarmReady = false;
+
+/**
+ * At launch, a device that already holds the log can catch up through the socket alone: it opens at the local
+ * cursor, replays what is missing in order and reports ready, and falls back to HTTP when the gap is too large. That
+ * saves the event-page request before the socket opens. Not when realtime is off, the device holds nothing yet, a
+ * snapshot check is due, or saves wait to upload (their acknowledgement wants the log caught up first).
+ */
+async function catchUpOverSocket(trigger: SyncTrigger, context: ActiveContext): Promise<boolean> {
+    if (trigger !== 'startup' || !loadLedgerConfig().enableRealtime || !syncStatus.isOnline || !pageVisible()) return false;
+    if (eventSocket || realtimeHealthy) return false;
+    const cursor = await getLocalHeadVersion(context);
+    if (cursor === 0 || await maintenanceDue(context, cursor)) return false;
+    return await getPendingCount() === 0;
+}
+
+/** The socket failed before a warm start's replay finished: catch up over HTTP now, not after the recovery delay. */
+function fallBackFromWarmSocket(): void {
+    if (!awaitingWarmReady) return;
+    awaitingWarmReady = false;
+    void runSyncCoordinator('ws_error').catch(setSyncError);
+}
+
 export async function sync(trigger: SyncTrigger = 'manual'): Promise<void> {
     if (synchronizationSuspended || logTransitionActive) return;
     if (syncInProgress) {
@@ -1141,7 +1268,8 @@ export async function sync(trigger: SyncTrigger = 'manual'): Promise<void> {
                     // One cycle per log across tabs: a tab that waits its turn
                     // finds the earlier cycle's downloads and uploads done.
                     await withTabLock(syncCycleLockName(context), async () => {
-                        if (!realtimeHealthy || !eventSocket?.isReady()) await download();
+                        if (await catchUpOverSocket(trigger, context)) warmSocketScope = scopeKey(context);
+                        else if (!realtimeHealthy || !eventSocket?.isReady()) await download();
                         if (syncStatus.isOnline) await drainDurableOutbox();
                         syncStatus.lastSyncedAt = new Date();
                         syncStatus.hasCompletedSync = true;
@@ -1218,10 +1346,14 @@ export async function runSyncCoordinator(trigger: SyncTrigger): Promise<void> {
     }
 }
 
-export function signalLocalChange(): void {
+/** `eventTypes`: what was committed, so other tabs refresh only pages showing it; left out, they refresh all. */
+export function signalLocalChange(eventTypes?: Iterable<string>): void {
+    const types = eventTypes ? [...eventTypes] : undefined;
+    // Recently visited pages that show what was saved must not come back with what they showed before.
+    forgetChangedPages(pagesAffectedBy(refreshTargetsFor(types ?? 'all')));
     notifyEventsChanged();
     void updatePendingCount();
-    announceChange('commit');
+    announceChange('commit', types);
     if (import.meta.env.VITE_E2E === '1') return;
     if (synchronizationSuspended || typeof window === 'undefined' || !syncStatus.isOnline) return;
     if (uploadDebounceTimeout) clearTimeout(uploadDebounceTimeout);
@@ -1231,7 +1363,7 @@ export function signalLocalChange(): void {
     }, UPLOAD_DEBOUNCE_MS);
 }
 
-onLocalCommandCommitted(() => signalLocalChange());
+onLocalCommandCommitted((_result, events) => signalLocalChange(events.map((event) => event.type)));
 
 export async function startRealtime(): Promise<void> {
     await initializeRealtime();

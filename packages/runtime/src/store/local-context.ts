@@ -69,9 +69,16 @@ export async function resolveLedgerSession(): Promise<CachedSession> {
     }
 }
 
-export async function activateLogContext(logId: string): Promise<ActiveContext> {
+/**
+ * `pendingSession`: a `resolveLedgerSession()` the caller started early, so local startup work could run while it
+ * was on the network. The context, and so every scoped read, still waits for it.
+ */
+export async function activateLogContext(
+    logId: string,
+    pendingSession?: Promise<CachedSession>,
+): Promise<ActiveContext> {
     if (!logId) throw new Error('Cannot activate an empty Ledger log ID');
-    const session = await resolveLedgerSession();
+    const session = await (pendingSession ?? resolveLedgerSession());
     const context: ActiveContext = {
         tenantId: session.appId,
         principalId: session.principalId,
