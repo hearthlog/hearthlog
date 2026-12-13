@@ -96,16 +96,27 @@
     let displayedData = $state<typeof liveData | null>(null);
     // Show skeletons only for the first paint of this instance.
     let hasPaintedMonth = $state(false);
-    /** Counts applied loads; the weeks on screen read again when it changes. */
+    /** A complete load has been applied: sources, month counts and pinned events are real. */
+    let fullyApplied = $state(false);
+    /** Counts applied loads; the summary reads again when it changes. */
     let revision = $state(0);
+    /** The weeks on screen read again when it changes. */
+    let weeksRevision = $state(0);
     $effect(() => {
-        if (resource.loading) return;
+        if (resource.loading) {
+            // The grid needs only the month and the source filter, which the load publishes first.
+            if (!hasPaintedMonth && !resource.isRegionLoading("grid")) {
+                const grid = liveData;
+                untrack(() => paintGrid(grid));
+            }
+            return;
+        }
         const next = liveData;
         untrack(() => applyData(next));
     });
     const data = $derived(displayedData ?? liveData);
     const displayResource = $derived({
-        loading: hasPaintedMonth ? false : resource.loading,
+        loading: fullyApplied ? false : resource.loading,
         error: resource.error,
         measurement: resource.measurement,
     });
@@ -229,11 +240,26 @@
         return days[Number(day.slice(8, 10)) - 1];
     }
 
+    /** Weeks painted from this load's first region already read with its source filter. */
+    let paintedFromGrid = false;
+
+    function paintGrid(next: typeof liveData): void {
+        displayedData = next;
+        hasPaintedMonth = true;
+        paintedFromGrid = true;
+        if (!visibleMonth) visibleMonth = next.month.key;
+        if (!selectedDate) selectedDate = visibleMonth === monthKeyOf(next.today) ? next.today : `${visibleMonth}-01`;
+    }
+
     function applyData(next: typeof liveData): void {
         const previous = displayedData;
         displayedData = next;
         hasPaintedMonth = true;
+        fullyApplied = true;
         revision += 1;
+        // The same load's grid region already read the weeks; reading them again would only repeat it.
+        if (!paintedFromGrid) weeksRevision += 1;
+        paintedFromGrid = false;
         counts = { month: next.month.key, revision, value: next.monthCounts as CalendarSourceCounts };
         if (!previous) {
             // A month chosen while the page was loading wins over the address.
@@ -1098,7 +1124,7 @@
                             opening={monthTarget(shownMonth)}
                             estimate={weekEstimate}
                             inset={36}
-                            revision={revision}
+                            revision={weeksRevision}
                             home={todayTarget}
                             pick={pick}
                             item={weekRow}

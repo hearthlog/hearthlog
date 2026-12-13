@@ -89,8 +89,7 @@ export function createEntityRepository(session: ReadModelSession) {
     async function loadReferenceOptions(entityName: string): Promise<Array<{ id: string; label: string }>> {
         const target = await getEntityType(entityName);
         if (!target) return [];
-        const displayField = ['name', 'title', 'label'].find((candidate) =>
-            target.fields.some((field) => field.name === candidate));
+        const displayField = displayFieldOf(target.fields);
         const columns = ['id', displayField].filter(Boolean) as string[];
         const orderBy = displayField
             ? sql`ORDER BY ${sql.raw(quoteIdentifier(displayField))} ASC`
@@ -105,10 +104,7 @@ export function createEntityRepository(session: ReadModelSession) {
             DB_TIMEOUT_MS,
             `Reference query for ${entityName} timed out`,
         );
-        return rows.rows.map((row) => ({
-            id: String(row.id),
-            label: String(row.name ?? row.title ?? row.label ?? row.id),
-        }));
+        return rows.rows.map((row) => ({ id: String(row.id), label: labelOf(row) }));
     }
 
     return {
@@ -135,24 +131,13 @@ export function createEntityRepository(session: ReadModelSession) {
 
         getEntityType,
 
-        async queryEntities(entityName: string, query: EntityQuery) {
-            const entityType = await getEntityType(entityName);
-            if (!entityType) return null;
+        /**
+         * One page of rows, read with one extra row so the page knows whether more follow without counting. A page
+         * past the end comes back empty; the caller counts and asks again for the last page.
+         */
+        async queryEntityRows(entityType: ResolvedEntityType, query: EntityQuery, page: number) {
             const searchableColumns = [...new Set(['id', ...entityType.fields.map((field) => field.name)])];
             const where = buildSearchWhere(searchableColumns, query.search);
-            const countRows = await withTimeout(
-                session.execute(sql<{ count: number | string }>`
-                    SELECT COUNT(*) AS count
-                    FROM ${session.table(entityType.record.table_name)}
-                    ${where}
-                `),
-                DB_TIMEOUT_MS,
-                `Count query for ${entityName} timed out`,
-            );
-            const totalRows = Number(countRows.rows[0]?.count ?? 0);
-            const totalPages = Math.max(1, Math.ceil(totalRows / query.pageSize));
-            const currentPage = Math.min(query.requestedPage, totalPages);
-            const offset = (currentPage - 1) * query.pageSize;
             const sortableFields = new Set(entityType.fields.map((field) => field.name));
             const sortField = query.sortField && sortableFields.has(query.sortField)
                 ? query.sortField
@@ -160,39 +145,88 @@ export function createEntityRepository(session: ReadModelSession) {
             const orderBy = sortField
                 ? sql`ORDER BY ${sql.raw(quoteIdentifier(sortField))} ${sql.raw(query.sortDirection.toUpperCase())}`
                 : sql`ORDER BY ${sql.raw(quoteIdentifier('id'))} ASC`;
+            const offset = (page - 1) * query.pageSize;
             const rows = await withTimeout(
                 session.execute(sql<Record<string, unknown>>`
                     SELECT *
                     FROM ${session.table(entityType.record.table_name)}
                     ${where}
                     ${orderBy}
-                    LIMIT ${query.pageSize}
+                    LIMIT ${query.pageSize + 1}
                     OFFSET ${offset}
                 `),
                 DB_TIMEOUT_MS,
-                `Query for ${entityName} timed out`,
-            );
-            const referenceOptionEntries = await Promise.all(
-                entityType.fields
-                    .filter((field) => field.type === 'reference' && field.referenceTo)
-                    .map(async (field) => [field.name, await loadReferenceOptions(field.referenceTo!)] as const),
+                `Query for ${entityType.record.name} timed out`,
             );
             return {
-                entityType: entityType.record,
-                fields: entityType.fields,
-                entities: rows.rows,
-                referenceOptions: Object.fromEntries(referenceOptionEntries),
-                referencedBy: {},
-                search: query.search,
+                rows: rows.rows.slice(0, query.pageSize),
+                hasMore: rows.rows.length > query.pageSize,
+                offset,
                 sortField,
-                sortDirection: query.sortDirection,
-                currentPage,
-                pageSize: query.pageSize,
-                totalRows,
-                totalPages,
             };
         },
+
+        async countEntities(entityType: ResolvedEntityType, search: string): Promise<number> {
+            const searchableColumns = [...new Set(['id', ...entityType.fields.map((field) => field.name)])];
+            const countRows = await withTimeout(
+                session.execute(sql<{ count: number | string }>`
+                    SELECT COUNT(*) AS count
+                    FROM ${session.table(entityType.record.table_name)}
+                    ${buildSearchWhere(searchableColumns, search)}
+                `),
+                DB_TIMEOUT_MS,
+                `Count query for ${entityType.record.name} timed out`,
+            );
+            return Number(countRows.rows[0]?.count ?? 0);
+        },
+
+        /** Labels for the references these rows hold, one query per reference field, whatever their position. */
+        async loadReferenceLabels(
+            entityType: ResolvedEntityType,
+            rows: readonly Record<string, unknown>[],
+        ): Promise<Record<string, Record<string, string>>> {
+            const entries = await Promise.all(entityType.fields
+                .filter((field) => field.type === 'reference' && field.referenceTo)
+                .map(async (field) => {
+                    const ids = [...new Set(rows.map((row) => row[field.name]).filter((value) => value != null && value !== '')
+                        .map(String))];
+                    if (ids.length === 0) return [field.name, {}] as const;
+                    const target = await getEntityType(field.referenceTo!);
+                    if (!target) return [field.name, {}] as const;
+                    const displayField = displayFieldOf(target.fields);
+                    const columns = ['id', displayField].filter(Boolean) as string[];
+                    const found = await withTimeout(
+                        session.execute(sql<Record<string, unknown>>`
+                            SELECT ${sql.raw(columns.map(quoteIdentifier).join(', '))}
+                            FROM ${session.table(target.record.table_name)}
+                            WHERE ${sql.raw(quoteIdentifier('id'))} IN (${sql.join(ids)})
+                        `),
+                        DB_TIMEOUT_MS,
+                        `Reference labels for ${field.referenceTo} timed out`,
+                    );
+                    return [field.name, Object.fromEntries(found.rows.map((row) => [String(row.id), labelOf(row)]))] as const;
+                }));
+            return Object.fromEntries(entries);
+        },
+
+        /** The first hundred choices of each reference field, for the editor. */
+        async loadReferenceOptionsFor(entityType: ResolvedEntityType) {
+            const entries = await Promise.all(entityType.fields
+                .filter((field) => field.type === 'reference' && field.referenceTo)
+                .map(async (field) => [field.name, await loadReferenceOptions(field.referenceTo!)] as const));
+            return Object.fromEntries(entries);
+        },
     };
+}
+
+type ResolvedEntityType = { record: EntityTypeWithStatic; fields: DynamicFieldDefinition[] };
+
+function displayFieldOf(fields: readonly DynamicFieldDefinition[]): string | undefined {
+    return ['name', 'title', 'label'].find((candidate) => fields.some((field) => field.name === candidate));
+}
+
+function labelOf(row: Record<string, unknown>): string {
+    return String(row.name ?? row.title ?? row.label ?? row.id);
 }
 
 function buildSearchWhere(columns: string[], search: string) {

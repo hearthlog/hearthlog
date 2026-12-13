@@ -1,7 +1,7 @@
 # Startup and navigation performance plan
 
-Status: phase 1 committed and phase 2 implemented (not committed) on `perf/warm-start` (stacked on `fix/jst-offline-sync-integrity`), not pushed. Phases
-3–6 not started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
+Status: phases 1 and 2 committed and the core part of phase 3 implemented (not committed) on `perf/warm-start` (stacked on `fix/jst-offline-sync-integrity`), not pushed. Phase 3's module
+part and phases 4–6 not started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
 Performance dashboard show the effect after release.
 
 Date: 2026-12-13.
@@ -88,11 +88,23 @@ sync convergence suite unchanged.
 
 ## Phase 3: progressive pages
 
-- Generic entity list: fetch `pageSize + 1` rows and render; publish the exact count as a region afterwards; load
-  reference options when the editor opens; resolve visible reference labels in one `IN (...)` query.
-- Modules adopt `publish(update, region)` (unused by the shell today): Calendar the visible week before month counts,
-  Finance recent transactions before aggregates, Stash first tiles before counts and filter options. One module release
-  each.
+Core part implemented on `perf/warm-start`, not committed. Module part not started.
+
+- **Generic entity list** (`db/entities.ts`, `pages/entity`). The loader reads one page plus one extra row and publishes
+  it as the `rows` region; the table renders it while the exact count and the editor's reference choices load. A page
+  with no following row knows its total from its offset and skips `COUNT(*)`, so short lists and last pages run one
+  query fewer. A page past the end counts first and shows the last page, as before. Reference labels for the shown
+  rows come from one `IN (...)` query per reference field, which also fixes references past the editor's first
+  hundred choices showing as raw ids.
+- **Calendar** (`pages/calendar`). The week grid needs only the month and the source filter; the loader publishes
+  them as the `grid` region before reading sources, month counts and pinned events, and the page paints the weeks from
+  it. The full load then fills the summary, the source menu and the pinned card without reading the weeks again.
+- **Modules, still to do** (one module release each): Finance recent transactions before aggregates, Stash first tiles
+  before counts and filter options, Health and Invoices where a page waits on a summary.
+
+Checked in the browser on the e2e build with 25 seeded calendar events: page 1 shows 20 rows and the exact count of 25,
+page 2 shows 5 rows and the same total without a count, and Calendar paints its weeks, summary, agenda and pinned card
+with month navigation working and no console errors.
 
 ## Phase 4: recently visited pages
 
