@@ -2,7 +2,7 @@
     import { onMount, tick, untrack } from "svelte";
     import { MediaQuery } from "svelte/reactivity";
     import { page } from "$app/state";
-    import { goto, beforeNavigate } from "$app/navigation";
+    import { goto, beforeNavigate, onNavigate } from "$app/navigation";
     import { installShortcuts } from "@hearthlog/shell/components/layout/shortcuts.js";
     import { eventLogFilename } from "@hearthlog/runtime/store/event-log.svelte.js";
     import {
@@ -252,14 +252,26 @@
         };
     }
 
-    beforeNavigate(({ from, to, shallow }) => {
+    beforeNavigate((navigation) => {
+        const { from, to, shallow } = navigation;
         if (shallow) return;
         if (!from || !to || from.url.pathname === to.url.pathname && from.url.search === to.url.search) return;
 
         // A route that redirects at once (Finance's `/finance` to the current month) completes the navigation already in progress.
         const resolved = MODULE_ROUTES.find((route) => route.resolvesTo && route.path === from.url.pathname);
         if (resolved && matchesPattern(resolved.resolvesTo!, to.url.pathname) && from.url.search === to.url.search) return;
-        beginNavigationTiming();
+        beginNavigationTiming(navigation.type === "link" ? navigation.event.timeStamp : undefined);
+    });
+
+    onNavigate(({ to, shallow }) => {
+        if (shallow || !to) return;
+        const start = performance.now();
+        const metadata = measurementMetadata();
+        return () => {
+            recordTiming("ui", "routeTransition", performance.now() - start, {
+                ...metadata, baselineMetric: "routeTransition", route: to.url.pathname, kind: "navigation",
+            });
+        };
     });
 
     $effect(() => {

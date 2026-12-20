@@ -24,6 +24,8 @@ export type PerfBaselineMetric =
     | 'firstContentfulPaint'
     | 'shellInteractive'
     | 'dataReady'
+    | 'firstUsefulPaint'
+    | 'routeTransition'
     | 'pageContentReady'
     | 'firstSyncComplete'
     | 'realtimeEventHandlingTime'
@@ -76,6 +78,8 @@ export const BASELINE_METRICS: readonly PerfBaselineMetric[] = [
     'firstContentfulPaint',
     'shellInteractive',
     'dataReady',
+    'firstUsefulPaint',
+    'routeTransition',
     'pageContentReady',
     'firstSyncComplete',
     'realtimeEventHandlingTime',
@@ -98,6 +102,14 @@ const BASELINE_METRIC_DETAILS: Record<
     dataReady: {
         label: 'Local Data Ready',
         description: 'Elapsed from document navigation until local schema and the selected read view are ready.',
+    },
+    firstUsefulPaint: {
+        label: 'First useful paint',
+        description: 'First frame after a cached page, a published region or the complete page data renders. Link navigation starts at the click.',
+    },
+    routeTransition: {
+        label: 'Route transition',
+        description: 'Time from SvelteKit starting the page swap through teardown, mounting and navigation completion.',
     },
     pageContentReady: {
         label: 'Page data rendered',
@@ -171,6 +183,8 @@ function isPerfBaselineMetric(value: unknown): value is PerfBaselineMetric {
         value === 'firstContentfulPaint' ||
         value === 'shellInteractive' ||
         value === 'dataReady' ||
+        value === 'firstUsefulPaint' ||
+        value === 'routeTransition' ||
         value === 'pageContentReady' ||
         value === 'firstSyncComplete' ||
         value === 'realtimeEventHandlingTime' ||
@@ -323,7 +337,22 @@ function loadPersistedEntries(): PerfEntry[] {
     }
 }
 
+// A route change can record several samples in one frame. Serialize the
+// bounded history once, outside that frame, and flush before the tab leaves.
+let pendingSave = false;
+function scheduleSave(): void {
+    if (pendingSave || typeof window === 'undefined') return;
+    pendingSave = true;
+    const flush = () => { if (pendingSave) persistEntries(); };
+    if (window.requestIdleCallback) window.requestIdleCallback(flush, { timeout: 500 });
+    else setTimeout(flush, 100);
+}
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => {
+    if (pendingSave) persistEntries();
+});
+
 function persistEntries(): void {
+    pendingSave = false;
     if (typeof window === 'undefined') {
         return;
     }
@@ -349,6 +378,7 @@ function resolveMetadata(metadata?: PerfMetadataInput): PerfMetadata | undefined
 }
 
 function emitPerfEntries(): void {
+    if (!perfSubscribers.size) return;
     const snapshot = getPerfEntries();
     perfSubscribers.forEach((subscriber) => subscriber(snapshot));
 }
@@ -404,7 +434,7 @@ function logPerf(entry: PerfEntry): void {
 
 function appendPerfEntry(entry: PerfEntry): PerfEntry {
     persistedEntries = [...persistedEntries, entry].slice(-MAX_PERSISTED_ENTRIES);
-    persistEntries();
+    scheduleSave();
     emitPerfEntries();
     logPerf(entry);
     return entry;
@@ -616,8 +646,10 @@ export function getSlowThreshold(category: PerfCategory): number {
 const documentId = crypto.randomUUID();
 let navigationTiming = { id: documentId, start: 0 };
 if (typeof document !== 'undefined') document.documentElement.dataset.performanceDocument = documentId;
-export function beginNavigationTiming(): void {
-    navigationTiming = { id: crypto.randomUUID(), start: performance.now() };
+export function beginNavigationTiming(click?: number): void {
+    const now = performance.now();
+    const start = click && click > 0 && click <= now ? click : now;
+    navigationTiming = { id: crypto.randomUUID(), start };
 }
 export function getNavigationTiming(): { id: string; start: number } {
     return navigationTiming;

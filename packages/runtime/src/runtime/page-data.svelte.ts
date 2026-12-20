@@ -6,7 +6,7 @@ import type { WorkspaceTicket } from './workspace.js';
 
 type RouteEvent = Pick<LoadEvent, 'url' | 'params' | 'depends' | 'parent'>;
 export type PagePublisher<T> = (update: Partial<T>, region?: string) => void;
-type Measurement = { id: string; navigationId: string; kind: 'startup' | 'navigation' | 'refresh'; start: number; finish: () => void };
+type Measurement = { cached: boolean; id: string; navigationId: string; kind: 'startup' | 'navigation' | 'refresh'; start: number; finish: () => void };
 const pendingRenders = new Set<Promise<void>>();
 let activeResource: PageResource<any> | undefined;
 let hasRenderedPage = false;
@@ -41,13 +41,36 @@ function recentPage<T>(key: string, create: () => PageResource<T>): PageResource
  * Forget recently visited pages other than the open one that may show these refresh keys, or all of them for `'all'`.
  * The open page reloads through SvelteKit's own invalidation.
  */
-export function forgetChangedPages(affects: (route: string) => boolean): void {
+export function forgetChangedPages(affects: (route: string, dependencies?: ReadonlySet<string>) => boolean): void {
     for (const [key, resource] of recentPages) {
-        if (resource !== activeResource && affects(resource.route)) recentPages.delete(key);
+        if (resource !== activeResource && affects(resource.route, resource.dependencies)) recentPages.delete(key);
     }
 }
 
+// Module loaders call depends() before deferPage. Keep the actual keys for this
+// invocation (including feature flags) without mutating SvelteKit's load event.
+const dependencies = new WeakMap<object, Set<string>>();
+export function trackPageDependencies<E extends object, R>(load: (event: E) => R) {
+    return (event: E & Pick<LoadEvent, 'depends'>): R => {
+        const keys = new Set<string>();
+        const tracked: E = Object.create(event, {
+            depends: { value: (...targets: Parameters<LoadEvent['depends']>) => {
+                event.depends(...targets);
+                for (const target of targets) if (target.startsWith('app:')) keys.add(target);
+            } },
+        });
+        dependencies.set(tracked, keys);
+        return load(tracked);
+    };
+}
+
 export class PageResource<T> {
+    dependencies?: ReadonlySet<string>;
+    #firstPaint = '';
+    get hasContent(): boolean {
+        return this.usable || (this.#readiness.ready && this.#partialScope === this.#readiness.key && this.#regions.size > 0);
+    }
+
     value = $state.raw<T>();
     error = $state.raw<unknown>(null);
     pending = $state(true);
@@ -88,7 +111,7 @@ export class PageResource<T> {
         };
     }
 
-    load(callback: (publish: PagePublisher<T>) => Promise<T>): void {
+    load(callback: (publish: PagePublisher<T>) => Promise<T>, revisiting = false): void {
         const request = ++this.#request;
         this.measurement?.finish();
         let finish!: () => void;
@@ -96,9 +119,10 @@ export class PageResource<T> {
         pendingRenders.add(rendered);
         void rendered.then(() => pendingRenders.delete(rendered));
         const navigation = getNavigationTiming();
-        const kind = this.value !== undefined ? 'refresh' : navigation.start || hasRenderedPage ? 'navigation' : 'startup';
+        const cached = revisiting && this.value !== undefined;
+        const kind = !revisiting && this.value !== undefined ? 'refresh' : navigation.start || hasRenderedPage ? 'navigation' : 'startup';
         this.measurement = {
-            id: crypto.randomUUID(),
+            cached, id: crypto.randomUUID(),
             navigationId: navigation.id,
             kind,
             start: kind === 'startup' ? 0 : kind === 'navigation' ? navigation.start || performance.now() : performance.now(),
@@ -116,7 +140,16 @@ export class PageResource<T> {
         }).then((value) => {
             if (request !== this.#request || activeResource !== this) return value;
             this.scope = get(workspaceReadiness).key;
-            if (this.requiresWorkspace) this.key = `${this.scope}:${this.route}`;
+            if (this.requiresWorkspace) {
+                const key = `${this.scope}:${this.route}`;
+                // The initial route can start before bootstrap resolves the workspace.
+                // Keep its completed resource under the resolved key for Back.
+                if (this.key !== key) {
+                    recentPages.delete(this.key);
+                    this.key = key;
+                    recentPage(key, () => this);
+                }
+            }
             this.value = value;
             this.pending = false;
             this.revision += 1;
@@ -130,6 +163,17 @@ export class PageResource<T> {
             throw error;
         });
         void this.promise.catch(() => undefined);
+    }
+
+    firstPaint(measurement: Measurement): void {
+        if (measurement !== this.measurement || this.error || !this.hasContent || this.#firstPaint === measurement.id) return;
+        this.#firstPaint = measurement.id;
+        recordTiming(measurement.kind === 'startup' ? 'startup' : 'ui', 'firstUsefulPaint', performance.now() - measurement.start, {
+            ...measurementMetadata(), baselineMetric: 'firstUsefulPaint', route: this.route,
+            navigationId: measurement.navigationId, loadId: measurement.id,
+            kind: measurement.cached ? 'cached navigation' : measurement.kind,
+            region: measurement.cached ? undefined : this.#regions.values().next().value, cached: measurement.cached,
+        });
     }
 
     rendered(measurement: Measurement): void {
@@ -154,11 +198,13 @@ export function deferPage<T>(event: RouteEvent, initial: NoInfer<T>, loader: (pu
     }
     const route = `${url.pathname}${url.search}`;
     const key = `${get(workspaceReadiness).key}:${route}`;
-    if (activeResource?.key !== key) {
+    const revisiting = activeResource?.key !== key;
+    if (revisiting) {
         activeResource?.measurement?.finish();
         activeResource = recentPage(key, () => new PageResource<T>(key, route, initial));
     }
     const resource = activeResource as PageResource<T>;
+    resource.dependencies = dependencies.get(event);
     // parent() itself is immediate; never await the parent's deferred payload
     // before returning from a load function.
     const parent = event.parent() as Promise<{ workspace: WorkspaceTicket }>;
@@ -171,7 +217,7 @@ export function deferPage<T>(event: RouteEvent, initial: NoInfer<T>, loader: (pu
         });
         if (scope !== get(workspaceReadiness).key) throw new DOMException('Workspace changed', 'AbortError');
         return result;
-    });
+    }, revisiting);
     return { pageResource: resource };
 }
 
@@ -186,11 +232,12 @@ export { providePageResource } from '@hearthlog/ui/state/page-context.js';
 export function deferLocalPage<T>(url: URL, initial: NoInfer<T>, loader: () => Promise<T>): { pageResource: PageResource<T> } {
     const route = `${url.pathname}${url.search}`;
     const key = `local:${route}`;
-    if (activeResource?.key !== key) {
+    const revisiting = activeResource?.key !== key;
+    if (revisiting) {
         activeResource?.measurement?.finish();
         activeResource = recentPage(key, () => new PageResource<T>(key, route, initial, false));
     }
     const resource = activeResource as PageResource<T>;
-    resource.load(loader);
+    resource.load(loader, revisiting);
     return { pageResource: resource };
 }

@@ -295,6 +295,10 @@ export const load = ((event) => {
   an editor never discards the loaded page or an open drawer.
 - Register every `depends('app:…')` key in `SYNC_INVALIDATION_TARGETS`
   (`packages/runtime/src/store/sync-invalidation.ts`); a test compares loaders against it.
+- Module loaders should call `event.depends` for every data source before passing that event to
+  `deferPage`. Generated routes capture those keys for recently visited pages. Entity definitions
+  may set `refreshKeys` to a nonempty subset of the module's keys when every reader is covered.
+  Omit the field for module-wide invalidation.
 
 ### Mutations: commands only
 

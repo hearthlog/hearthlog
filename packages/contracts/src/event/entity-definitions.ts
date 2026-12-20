@@ -73,6 +73,8 @@ export interface EntityDefinition {
      * Derived from name.toUpperCase() + '_' if not specified.
      */
     eventPrefix?: string;
+    /** Subset of the owning module's refresh keys affected by this entity. Defaults to all of them. */
+    refreshKeys?: string[];
     /** Entity fields (excluding 'id', 'created_at', 'updated_at' which are automatic) */
     fields: EntityFieldDefinition[];
     /**

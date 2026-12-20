@@ -1,8 +1,7 @@
 # Startup and navigation performance plan
 
-Status: phases 1, 2, 4, 5 and the core part of phase 3 done (branch `perf/warm-start`). Phase 3's module
-part and phase 6 not started. No measurement phase: each phase states what it removes from the path, and the existing Launch history and
-Performance dashboard show the effect after release.
+Phases 1, 2, 4 and 5 are implemented. Phase 3 covers core, Stash and Health.
+The module changes require separate releases. Phase 6 remains a design note.
 
 Date: 2026-12-13.
 
@@ -88,7 +87,11 @@ sync convergence suite unchanged.
 
 ## Phase 3: progressive pages
 
-Core part implemented on `perf/warm-start`. Module part not started.
+The Performance dashboard distinguishes three timings. Link navigation starts at the click.
+**First useful paint** estimates when the first named region, cached data or completed page has painted
+using two animation frames. **Page data rendered** waits for the full loader. **Route transition**
+measures the router swap including teardown and mount, so it overlaps the other timings. Match
+samples by navigation ID and compare cached visits separately. Validate targets on a representative phone.
 
 - **Generic entity list** (`db/entities.ts`, `pages/entity`). The loader reads one page plus one extra row and publishes
   it as the `rows` region; the table renders it while the exact count and the editor's reference choices load. A page
@@ -99,8 +102,10 @@ Core part implemented on `perf/warm-start`. Module part not started.
 - **Calendar** (`pages/calendar`). The week grid needs only the month and the source filter; the loader publishes
   them as the `grid` region before reading sources, month counts and pinned events, and the page paints the weeks from
   it. The full load then fills the summary, the source menu and the pinned card without reading the weeks again.
-- **Modules, still to do** (one module release each): Finance recent transactions before aggregates, Stash first tiles
-  before counts and filter options, Health and Invoices where a page waits on a summary.
+- **Stash** seeds the first feed block before the exact count, era and segment enrichment and library totals.
+  Deep links and returns retain their exact positioning.
+- **Health** publishes the selected day's diary before weekly budgets, suggestions and weight trends.
+  Food, calorie, activity and weight events can invalidate different sets of pages.
 
 Checked in the browser on the e2e build with 25 seeded calendar events: page 1 shows 20 rows and the exact count of 25,
 page 2 shows 5 rows and the same total without a count, and Calendar paints its weeks, summary, agenda and pinned card

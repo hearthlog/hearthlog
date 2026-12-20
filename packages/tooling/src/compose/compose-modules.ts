@@ -197,6 +197,13 @@ export async function loadEntityDefinitions(modules: readonly LoadedModule[]): P
         if (JSON.stringify(loaded.ENTITY_DEFINITIONS) === undefined || !isDeepStrictEqual(JSON.parse(JSON.stringify(loaded.ENTITY_DEFINITIONS)), loaded.ENTITY_DEFINITIONS)) {
             throw new Error(`${manifest.id}: ENTITY_DEFINITIONS must be plain data (no functions, patterns, or undefined values)`);
         }
+        for (const row of loaded.ENTITY_DEFINITIONS) {
+            const keys = (row as { refreshKeys?: unknown }).refreshKeys;
+            if (keys !== undefined && (!Array.isArray(keys) || !keys.length ||
+                keys.some(key => !manifest.refreshKeys?.includes(key)))) {
+                throw new Error(`${manifest.id}: entity refreshKeys must be a non-empty subset of the module refreshKeys`);
+            }
+        }
         return loaded.ENTITY_DEFINITIONS;
     }));
     return lists.flat();
@@ -415,7 +422,14 @@ export function renderRoute(manifest: ModuleManifest, route: ModuleManifest["rou
             "<Page {...props} />",
             "",
         ].join("\n"),
-        load: route.load ? `${HEADER}\nexport { load } from "${exportedEntry(manifest, route.load)}";\n` : null,
+        // A parent layout may read additional data, so keep its module-wide eviction policy.
+        load: !route.load ? null : manifest.layouts?.some(layout => layout.load)
+            ? `${HEADER}\nexport { load } from "${exportedEntry(manifest, route.load)}";\n`
+            : [HEADER,
+                'import { trackPageDependencies } from "@hearthlog/sdk/runtime";',
+                `import { load as loadPage } from "${exportedEntry(manifest, route.load)}";`,
+                'export const load = trackPageDependencies(loadPage);', '',
+            ].join('\n'),
     };
 }
 

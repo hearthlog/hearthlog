@@ -37,3 +37,27 @@ describe('recently visited pages', () => {
         expect(open('/page-8', '8')).toBe(recent);
     });
 });
+
+it('records each module loader’s actual dependencies without replacing the router callback', async () => {
+    const { deferPage, trackPageDependencies } = await import('./page-data.svelte.js');
+    const seen: string[] = [];
+    type Event = Parameters<typeof deferPage>[0];
+    const load = trackPageDependencies((event: Event) => {
+        event.depends('app:foods');
+        if (event.url.search) event.depends('app:calories');
+        return deferPage(event, '', async () => 'ready');
+    });
+    const event = {
+        url: new URL('http://local/foods?more'), params: {},
+        depends: (...keys: string[]) => { seen.push(...keys); },
+        parent: async () => ({ workspace: { ready: Promise.resolve() } }),
+    };
+    const first = load(event).pageResource;
+    await first.promise;
+    expect([...first.dependencies!]).toEqual(['app:foods', 'app:calories']);
+    const second = load({ ...event, url: new URL('http://local/foods') }).pageResource;
+    await second.promise;
+    expect([...second.dependencies!]).toEqual(['app:foods']);
+    expect(seen).toEqual(['app:foods', 'app:calories', 'app:foods']);
+    expect(load(event).pageResource.measurement.cached).toBe(true);
+});
