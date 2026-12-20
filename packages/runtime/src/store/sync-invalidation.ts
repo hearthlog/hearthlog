@@ -37,7 +37,13 @@ function targets(): PrefixTarget[] {
         const core = CORE_FEATURE_KEYS[definition.feature];
         if (core) return { prefix, keys: core };
         const module = moduleOfFeature.get(definition.feature);
-        if (module) return { prefix, keys: keysOfModule.get(module) ?? [] };
+        if (module) {
+            const keys = keysOfModule.get(module) ?? [];
+            const declared = definition.refreshKeys;
+            // Keep older modules and malformed declarations conservative.
+            return { prefix, keys: Array.isArray(declared) && declared.length && declared.every(key => keys.includes(key))
+                ? declared : keys };
+        }
         // A module that is not installed: nothing on this device reads it.
         return { prefix, keys: [] };
     }).sort((left, right) => right.prefix.length - left.prefix.length);
@@ -78,9 +84,12 @@ function featureRoutes(): Array<{ path: string; keys: readonly string[] }> {
  * tables, so it is affected only by that module's keys; every other page (Calendar, entities, history, developer,
  * anything unknown) is treated as affected by any change.
  */
-export function pagesAffectedBy(keys: readonly string[]): (route: string) => boolean {
+export function pagesAffectedBy(keys: readonly string[]): (route: string, dependencies?: ReadonlySet<string>) => boolean {
     const changed = new Set(keys);
-    return (route) => {
+    return (route, dependencies) => {
+        if (dependencies?.size && keys.length && keys.every(key => SYNC_INVALIDATION_TARGETS.includes(key))) {
+            return keys.some(key => dependencies.has(key));
+        }
         const pathname = route.split(/[?#]/, 1)[0]!;
         const owner = featureRoutes().find(({ path }) => pathname === path || pathname.startsWith(`${path}/`));
         if (!owner) return true;

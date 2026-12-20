@@ -17,6 +17,7 @@ vi.mock('#generated/modules', async (importOriginal) => {
             { module: 'org.test.notes', keys: ['app:notes'] },
         ],
         MODULE_ENTITY_DEFINITIONS: [
+            { ...definition('budget', 'finance', 'budgets'), refreshKeys: ['app:budgets'] },
             definition('transaction', 'finance', 'transactions'),
             definition('note', 'notes', 'notes'),
             // A longer prefix that starts like another entity's must win.
@@ -36,6 +37,17 @@ describe('refreshTargetsFor', () => {
             .toEqual([...ANY_CHANGE, 'app:budgets', 'app:transactions'].sort());
         expect(refreshTargetsFor(['TRANSACTION_CREATED'])).not.toContain('app:notes');
         expect(refreshTargetsFor(['TRANSACTION_CREATED'])).not.toContain('app:calendar');
+    });
+
+    it('keeps unrelated readers within the same module cached', () => {
+        const keys = refreshTargetsFor(['BUDGET_UPDATED']);
+        expect(keys).toContain('app:budgets');
+        expect(keys).not.toContain('app:transactions');
+        const affected = pagesAffectedBy(keys);
+        expect(affected('/finance', new Set(['app:transactions']))).toBe(false);
+        expect(affected('/finance', new Set(['app:transactions', 'app:budgets']))).toBe(true);
+        expect(affected('/finance')).toBe(true);
+        expect(pagesAffectedBy(refreshTargetsFor('all'))('/finance', new Set(['app:transactions']))).toBe(true);
     });
 
     it('maps the core calendar to its own key', () => {

@@ -76,6 +76,7 @@ vi.mock('../event/index.js', async () => ({
 vi.mock('../ledger/index.js', async () => {
     const errors = await import('../ledger/errors.js');
     class TestLedgerClient {
+        async getLog() { return { headVersion: state.events.length }; }
         async getLogMaintenance() { return state.maintenance; }
         async getActionMetadataSupport() { return false; }
         async getWorkspaceRestoreSupport() { return false; }
@@ -90,7 +91,7 @@ vi.mock('../ledger/index.js', async () => {
             return {
                 on(name: string, handler: (...args: unknown[]) => void) { recorded.handlers.set(name, handler); return this; },
                 async open() { recorded.opens += 1; },
-                isReady() { return false; },
+                isReady() { return true; },
                 acknowledge() {},
                 pause() {},
                 close() {},
@@ -496,6 +497,63 @@ describe('real local persistence and sync convergence', () => {
             expect(row(a)).toBeUndefined();
         });
     });
+    it.each([17, 214, 8191])('converges after concurrent offline edits and duplicate delivery (seed %i)', async seed => {
+        const { handleIncomingStoredEvents, projectEntityById } = await import('../event/handlers.js');
+        const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+        const { sync, syncStatus } = await import('./sync.svelte.js');
+        const devices = [client(), client()];
+        let value = seed;
+        function pick(limit: number) {
+            value = (Math.imul(value, 1664525) + 1013904223) >>> 0;
+            return Math.floor(value / 2 ** 32 * limit);
+        }
+        state.events = Array.from({ length: 5 }, (_, i) => event(i + 1));
+        syncStatus.isOnline = true;
+        for (const device of devices) {
+            state.database = device.database;
+            await handleIncomingStoredEvents([...state.events]);
+        }
+        // Both editors start each round at the same cursor. Give each a distinct
+        // field so every edit has an unambiguous resolution in either upload order.
+        for (let round = 0; round < 6; round++) {
+            const shared = pick(5) + 1;
+            for (const [index, device] of devices.entries()) {
+                state.database = device.database;
+                const count = 1 + pick(4);
+                for (let i = 0; i < count; i++) {
+                    const id = `edit-${round}-${index}-${i}`;
+                    const target = i ? pick(5) + 1 : shared;
+                    const change = {
+                        id, type: 'CALENDAR_EVENT_UPDATED', timestamp: 100 + round * 10 + i,
+                        entityId: event(target).entityId,
+                        payload: { id: `ce-${target}`, [index ? 'title' : 'notes']: id },
+                    };
+                    await commitLocalEventBatch({ database: device.database, context: state.context,
+                        events: [change as never], submissionId: id, projectEntity: projectEntityById });
+                }
+            }
+            const first = pick(2);
+            for (const index of [first, 1 - first, first]) {
+                state.database = devices[index]!.database;
+                await sync();
+                expect(syncStatus).toMatchObject({ hasError: false, needsAttention: 0, pendingUploads: 0 });
+                const at = pick(state.events.length);
+                await handleIncomingStoredEvents(state.events.slice(at, at + 1 + pick(5)));
+            }
+        }
+        const fresh = client();
+        state.database = fresh.database;
+        await handleIncomingStoredEvents([...state.events]);
+        const read = (device: ReturnType<typeof client>) => ({
+            rows: device.sqlite.prepare('SELECT id, title, notes, updated_at FROM calendar_events ORDER BY id').all(),
+            versions: device.sqlite.prepare('SELECT entity_id, current_version, log_version FROM entity_versions ORDER BY entity_id').all(),
+            cursor: device.sqlite.prepare('SELECT downloaded_head_version, projected_head_version FROM log_sync_state').get(),
+            events: device.sqlite.prepare('SELECT id, log_version, sync_state FROM raw_events ORDER BY log_version').all(),
+        });
+        expect(new Set(state.events.map(entry => entry.id)).size).toBe(state.events.length);
+        for (const device of devices) expect(read(device)).toEqual(read(fresh));
+    });
+
     it('keeps a safe prefix through delayed and duplicate notifications', async () => {
         const { handleIncomingStoredEvents } = await import('../event/handlers.js');
         const a = client(); state.database = a.database;
@@ -717,13 +775,30 @@ describe('real local persistence and sync convergence', () => {
             expect(state.readCursors).toEqual([0]);
             state.realtimeEnabled = true;
             state.events.push(event(2));
-            await runSyncCoordinator('startup');
+            syncStatus.lastSyncedAt = null;
+            syncStatus.isLedgerReachable = null;
+            const startup = runSyncCoordinator('startup');
             await expect.poll(() => state.sockets.length).toBe(1);
             const socket = state.sockets[0];
             expect(socket.cursor).toBe(1);
+            expect(syncStatus).toMatchObject({ hasCompletedSync: false, lastSyncedAt: null, isLedgerReachable: null });
+            socket.handlers.get('open')!();
             socket.handlers.get('event')!(event(2));
-            socket.handlers.get('ready')!(2);
             await expect.poll(() => a.sqlite.prepare('SELECT COUNT(*) AS n FROM raw_events').get()).toEqual({ n: 2 });
+            expect(syncStatus).toMatchObject({ hasCompletedSync: false, lastSyncedAt: null, isLedgerReachable: true });
+            expect((await import('./sync.svelte.js')).getSyncPhase()).toBe('syncing');
+            const { launch } = await import('./launch-history.js');
+            vi.spyOn(launch, 'claimFirstDownload').mockReturnValueOnce(true);
+            const note = vi.spyOn(launch, 'note');
+            socket.handlers.get('ready')!(2);
+            await startup;
+            expect(note).toHaveBeenCalledWith({ logVersionAtStart: 1, downloaded: 1 });
+            vi.restoreAllMocks();
+            expect(syncStatus.hasCompletedSync).toBe(true);
+            expect(syncStatus.lastSyncedAt).toBeInstanceOf(Date);
+            const confirmed = syncStatus.lastSyncedAt;
+            await runSyncCoordinator('visible');
+            expect(syncStatus.lastSyncedAt).toBe(confirmed);
             expect(state.readCursors).toEqual([0]);
         });
 
@@ -736,9 +811,13 @@ describe('real local persistence and sync convergence', () => {
             await stopRealtime();
             state.realtimeEnabled = true;
             state.events.push(event(2));
-            await runSyncCoordinator('startup');
+            syncStatus.lastSyncedAt = null;
+            syncStatus.isLedgerReachable = null;
+            const startup = runSyncCoordinator('startup');
             await expect.poll(() => state.sockets.length).toBe(1);
             state.sockets[0].handlers.get('close')!();
+            await startup;
+            expect(syncStatus.hasCompletedSync).toBe(true);
             await expect.poll(() => a.sqlite.prepare('SELECT COUNT(*) AS n FROM raw_events').get()).toEqual({ n: 2 });
             expect(state.readCursors).toEqual([0, 1]);
         });
@@ -957,15 +1036,36 @@ describe('sync architecture regression cases', () => {
             .toEqual({ count: 2 });
     });
 
+    it.each(['gap_too_large', 'cursor_ahead'])('does not confirm incomplete HTTP recovery after %s', async reason => {
+        const { api, a } = await setup();
+        state.realtimeEnabled = true;
+        await api.runSyncCoordinator('manual');
+        await expect.poll(() => state.sockets.length).toBe(1);
+        const ahead = reason === 'cursor_ahead';
+        if (ahead) state.events = [];
+        state.sockets[0]!.handlers.get('resync_required')!(ahead ? 0 : 2, reason);
+        await expect.poll(() => api.syncStatus.hasError).toBe(true);
+        await api.sync();
+        expect(api.syncStatus.hasCompletedSync).toBe(false);
+        expect(api.getSyncPhase()).toBe('error');
+        expect(a.sqlite.prepare('SELECT id FROM raw_events').all()).toEqual([{ id: 'event-1' }]);
+        state.events = [event(1), event(2)];
+        await api.sync();
+        expect(api.getSyncPhase()).toBe('synced');
+        expect(a.sqlite.prepare('SELECT downloaded_head_version FROM log_sync_state').get())
+            .toEqual({ downloaded_head_version: 2 });
+    });
+
     it('reopens live delivery after failed gap recovery followed by successful manual sync', async () => {
         const { api, ledger } = await setup();
         state.realtimeEnabled = true;
-        await api.runSyncCoordinator('startup');
+        const startup = api.runSyncCoordinator('startup');
         await expect.poll(() => state.sockets.length).toBe(1);
         const socket = state.sockets[0]!;
         state.events.push(event(2));
         vi.spyOn(ledger, 'getEventPage').mockRejectedValueOnce(new TypeError('network'));
         socket.handlers.get('resync_required')!(2, 'gap_too_large');
+        await startup;
         await expect.poll(() => api.syncStatus.hasError).toBe(true);
         await api.runSyncCoordinator('manual');
         expect(api.syncStatus.hasError).toBe(false);

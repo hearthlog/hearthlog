@@ -144,6 +144,9 @@ export function getSyncPhase(): SyncPhase {
     return deriveSyncPhase(syncStatus);
 }
 
+// An empty page cannot disprove a gap already reported by Ledger. Retain the
+// announced position through failed HTTP recovery and across manual retries.
+const recoveryHeads = new Map<string, { head: number; cursorAhead: boolean }>();
 let catchUpRevision = 0;
 let caughtUpScope: string | null = null;
 let eventSocket: import('../ledger/socket.js').EventSocket | null = null;
@@ -553,7 +556,7 @@ export async function loadStoredLogSnapshot(
     // Route invalidation reads through the active target. Activate the rebuilt
     // log first so a guarded log transition cannot deadlock waiting on itself.
     await activateCurrentReadTarget();
-    syncStatus.lastSyncedAt = storedEvents.length > 0 ? new Date() : null;
+    syncStatus.lastSyncedAt = null;
     await updatePendingCount();
     markRefresh('all');
     await syncRefreshQueue.flush();
@@ -624,7 +627,7 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         let cursor = await getLocalHeadVersion(context);
         // The launch's first download is the one that shows how it started (developer page, Launch history).
         const firstOfLaunch = launch.claimFirstDownload();
-        if (firstOfLaunch) launch.note({ logVersionAtStart: cursor });
+        if (firstOfLaunch) launch.note({ logVersionAtStart: warmReplay?.cursor ?? cursor });
         // A new device, a socket sent back to HTTP (possibly below an archived prefix), or an hour since the last
         // look: only then does a download ask whether a newer snapshot exists.
         const due = options.checkMaintenance || await maintenanceDue(context, cursor);
@@ -672,12 +675,22 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
             }
             await handleIncomingStoredEvents(storedEvents, {}, context);
             const next = await getLocalHeadVersion(context);
-            if (next <= cursor) throw new Error('Ledger download did not fill the next event-log position');
+            if (next <= cursor || next < storedEvents.at(-1)!.version) throw new Error('Ledger download did not fill the next event-log position');
             cursor = next;
             downloaded += storedEvents.length;
             for (const event of storedEvents) downloadedTypes.add(event.type);
             eventSocket?.acknowledge(cursor);
             if (storedEvents.length < 512) break;
+        }
+        const recovery = recoveryHeads.get(scopeKey(context));
+        if (recovery) {
+            // A cursor ahead of Ledger must never be repaired by dropping local data.
+            const head = recovery.cursorAhead ? (await getLedgerClient().getLog(logId)).headVersion : recovery.head;
+            await assertActiveScope(context);
+            if (recovery.cursorAhead && cursor > head) throw new Error('Local history is ahead of Ledger');
+            const required = Math.max(head, recovery.head);
+            if (cursor < required) throw new Error(`Ledger replay stopped at ${cursor} before the reported head ${required}`);
+            if (recoveryHeads.get(scopeKey(context)) === recovery) recoveryHeads.delete(scopeKey(context));
         }
         catchUpRevision += 1;
         caughtUpScope = scopeKey({ tenantId: context.tenantId, logId });
@@ -686,7 +699,7 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
             if (!installedBaseline && cursor > 0 && launch.record.logVersionAtStart === 0) {
                 launch.path('full-download', `The local database had no events, so all ${downloaded} were downloaded.`);
             }
-            launch.note({ downloaded });
+            launch.note({ downloaded: downloaded + (warmReplay?.received ?? 0) });
             launch.finish();
         }
         // A large catch-up changes table sizes the most; give the planner current statistics.
@@ -825,7 +838,11 @@ async function executeOperation(context: ActiveContext, operation: DurableOperat
         applied = true;
         const through = await getLocalHeadVersion(context);
         eventSocket?.acknowledge(through);
-        if (through < response.newVersion) await download();
+        if (through < response.newVersion) {
+            rememberGap(scopeKey(context), response.newVersion);
+            await download();
+        }
+        if (realtimeHealthy) confirmSync();
         await addSyncLogEntry('upload', `Uploaded ${response.events.length} events`, `requestId: ${operation.requestId}`);
         announceChange('ingest', response.events.map((event) => event.type));
         return 'synced';
@@ -1012,9 +1029,9 @@ async function handleRealtimeEvents(): Promise<void> {
         }
         await handleIncomingStoredEvents(batch);
         eventSocket?.acknowledge(await getLocalHeadVersion());
-        syncStatus.lastSyncedAt = new Date();
-        syncStatus.hasCompletedSync = true;
-        markLedgerReachable();
+        if (warmReplay) warmReplay.received += batch.length;
+        // An intermediate replay batch proves connectivity, not that replay is complete.
+        if (socket === eventSocket && realtimeHealthy) confirmSync();
         const last = batch.at(-1)!;
         await addSyncLogEntry('ws_receive', batch.length === 1
             ? `Received event v${last.version}: ${last.type}`
@@ -1024,9 +1041,9 @@ async function handleRealtimeEvents(): Promise<void> {
         scheduleRealtimeInvalidation();
         announceChange('ingest', types);
     } catch (error) {
+        setSyncError(error);
         restartRealtimeAfterFailure(socket);
         await addSyncLogEntry('error', 'Failed to process WebSocket event', error instanceof Error ? error.message : String(error));
-        setSyncError(error);
     }
 }
 
@@ -1046,22 +1063,23 @@ function enqueueRealtimeEvent(storedEvent: StoredEvent): void {
         });
 }
 
-async function handleRealtimeReady(headVersion: number): Promise<void> {
-    awaitingWarmReady = false;
-    const localHead = await getLocalHeadVersion();
-    if (localHead < headVersion) {
+async function handleRealtimeReady(socket: NonNullable<typeof eventSocket>, headVersion: number): Promise<void> {
+    const context = await requireActiveContext();
+    const localHead = await getLocalHeadVersion(context);
+    if (socket !== eventSocket || !socket.isReady()) return;
+    const recovery = recoveryHeads.get(scopeKey(context));
+    if (localHead < headVersion || recovery) {
         await resynchronizeRealtime(headVersion, 'gap_too_large');
         return;
     }
-    eventSocket?.acknowledge(localHead);
+    socket.acknowledge(localHead);
     realtimeHealthy = true;
-    markLedgerReachable();
     clearRealtimeHealthRecovery();
-    // Already caught up when the socket opened: this launch needed no download at all.
-    if (launch.claimFirstDownload()) {
-        launch.note({ logVersionAtStart: localHead, downloaded: 0 });
+    if (warmReplay && launch.claimFirstDownload()) {
+        launch.note({ logVersionAtStart: warmReplay.cursor, downloaded: warmReplay.received });
         launch.finish();
     }
+    confirmSync();
     await addSyncLogEntry('ws_ready', `WebSocket ready at version ${headVersion}`);
 }
 
@@ -1070,33 +1088,41 @@ function restartRealtimeAfterFailure(socket: typeof eventSocket): void {
     realtimeHealthy = false;
     eventSocket = null;
     socket.close();
+    finishWarmReplay();
     if (!logTransitionActive) scheduleRealtimeHealthRecovery();
+}
+
+function rememberGap(scope: string, head: number, cursorAhead = false): void {
+    const previous = recoveryHeads.get(scope);
+    syncStatus.hasCompletedSync = false;
+    recoveryHeads.set(scope, {
+        head: Math.max(head, previous?.head ?? 0),
+        cursorAhead: cursorAhead || !!previous?.cursorAhead,
+    });
 }
 
 async function resynchronizeRealtime(
     headVersion: number,
     reason: import('../ledger/socket.js').SocketResyncReason,
 ): Promise<void> {
-    realtimeHealthy = false;
     const socket = eventSocket;
-    socket?.pause();
+    if (!socket) return;
+    realtimeHealthy = false;
+    syncStatus.hasCompletedSync = false;
+    socket.pause();
     await addSyncLogEntry('ws_resync', `Resynchronizing through version ${headVersion}`, reason);
     try {
+        const scope = scopeKey(await requireActiveContext());
+        rememberGap(scope, headVersion, reason === 'cursor_ahead');
         await download({ checkMaintenance: true });
+        const localHead = await getLocalHeadVersion();
+        if (socket !== eventSocket) return;
+        confirmSync();
+        socket.resetAfterVersion(localHead);
+        if (!realtimeStopRequested && syncStatus.isOnline && pageVisible()) await socket.open();
     } catch (error) {
+        setSyncError(error);
         restartRealtimeAfterFailure(socket);
-        throw error;
-    }
-    const localHead = await getLocalHeadVersion();
-    socket?.resetAfterVersion(localHead);
-    if (
-        socket &&
-        socket === eventSocket &&
-        !realtimeStopRequested &&
-        syncStatus.isOnline &&
-        pageVisible()
-    ) {
-        await socket.open();
     }
 }
 
@@ -1121,6 +1147,7 @@ async function initializeRealtime(catchUpScope: string | null = null): Promise<v
             await openRealtime(catchUpScope);
         } catch (error) {
             setSyncError(error);
+            fallBackFromWarmSocket();
             scheduleRealtimeHealthRecovery();
         }
     });
@@ -1143,25 +1170,12 @@ async function openRealtime(catchUpScope: string | null = null): Promise<void> {
         // Ordered socket replay covers the connection gap; oversized gaps still
         // return to HTTP through resynchronizeRealtime.
         const scope = scopeKey(await requireActiveContext());
-        const warm = warmSocketScope === scope;
-        warmSocketScope = null;
+        const warm = warmReplay?.scope === scope && !warmReplay.fallback;
         if (catchUpScope !== scope && !warm) await download();
         await getLedgerClient().getWorkspaceRestoreSupport();
         // The lease may have been given up while this was waiting on the network.
         if (generation !== realtimeGeneration) return;
-        if (!warm) {
-            await connectRealtime(logId, generation);
-            return;
-        }
-        // Nothing was downloaded: until the socket reports ready, any failure falls back to HTTP at once.
-        awaitingWarmReady = true;
-        try {
-            await connectRealtime(logId, generation);
-        } catch (error) {
-            awaitingWarmReady = false;
-            await download();
-            throw error;
-        }
+        await connectRealtime(logId, generation);
     })();
     try {
         await openingRealtime;
@@ -1176,9 +1190,16 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
     const socket = getLedgerClient().createEventSocket(logId, await getLocalHeadVersion());
     if (generation !== realtimeGeneration) return;
     eventSocket = socket;
+    if (warmReplay) clearTimeout(warmReplay.leaseDeadline);
+    socket.on('open', () => {
+        if (socket === eventSocket) syncStatus.isLedgerReachable = true;
+    });
     socket.on('event', enqueueRealtimeEvent);
     socket.on('ready', (headVersion) => {
-        void realtimeEventQueue.enqueue(() => handleRealtimeReady(headVersion)).catch(setSyncError);
+        void realtimeEventQueue.enqueue(() => handleRealtimeReady(socket, headVersion)).catch((error) => {
+            restartRealtimeAfterFailure(socket);
+            setSyncError(error);
+        });
     });
     socket.on('resync_required', (headVersion, reason) => {
         void realtimeEventQueue
@@ -1186,6 +1207,8 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
             .catch(setSyncError);
     });
     socket.on('error', (error: Error) => {
+        if (socket !== eventSocket) return;
+        syncStatus.hasCompletedSync = false;
         realtimeHealthy = false;
         fallBackFromWarmSocket();
         syncStatus.isLedgerReachable = false;
@@ -1194,6 +1217,8 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
         scheduleRealtimeHealthRecovery();
     });
     socket.on('close', () => {
+        if (socket !== eventSocket) return;
+        syncStatus.hasCompletedSync = false;
         realtimeHealthy = false;
         fallBackFromWarmSocket();
         void addSyncLogEntry('ws_close', 'WebSocket disconnected');
@@ -1207,6 +1232,7 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
 }
 
 async function closeRealtime(): Promise<void> {
+    finishWarmReplay();
     clearRealtimeHealthRecovery();
     releaseRealtimeLease();
     await closeSocket();
@@ -1224,10 +1250,36 @@ async function closeSocket(): Promise<void> {
     realtimeStopRequested = false;
 }
 
-/** The scope whose launch catch-up was left to the socket's replay; `openRealtime` skips its download for it. */
-let warmSocketScope: string | null = null;
-/** A warm start's socket has not reported ready yet: nothing has been downloaded this launch. */
-let awaitingWarmReady = false;
+/** A follower can wait indefinitely for the realtime lease. Give it its own HTTP check
+ * if it cannot start a socket promptly. Once connected, EventSocket owns the deadline. */
+function beginWarmReplay(scope: string, cursor: number) {
+    let resolve!: () => void;
+    const completion = new Promise<void>(done => { resolve = done; });
+    syncStatus.hasCompletedSync = false;
+    return { scope, cursor, received: 0, fallback: false, completion, resolve,
+        leaseDeadline: setTimeout(fallBackFromWarmSocket, 1_000) };
+}
+
+let warmReplay: ReturnType<typeof beginWarmReplay> | null = null;
+
+function finishWarmReplay(): void {
+    if (!warmReplay) return;
+    clearTimeout(warmReplay.leaseDeadline);
+    warmReplay.resolve();
+    warmReplay = null;
+    syncStatus.isSyncing = syncInProgress;
+}
+
+function confirmSync(): void {
+    if (!syncStatus.isOnline || synchronizationSuspended || logTransitionActive) return;
+    if (syncStatus.tenantId && syncStatus.logId && recoveryHeads.has(scopeKey({
+        tenantId: syncStatus.tenantId, logId: syncStatus.logId,
+    }))) return;
+    syncStatus.lastSyncedAt = new Date();
+    syncStatus.hasCompletedSync = true;
+    markLedgerReachable();
+    finishWarmReplay();
+}
 
 /**
  * At launch, a device that already holds the log can catch up through the socket alone: it opens at the local
@@ -1235,18 +1287,18 @@ let awaitingWarmReady = false;
  * saves the event-page request before the socket opens. Not when realtime is off, the device holds nothing yet, a
  * snapshot check is due, or saves wait to upload (their acknowledgement wants the log caught up first).
  */
-async function catchUpOverSocket(trigger: SyncTrigger, context: ActiveContext): Promise<boolean> {
-    if (trigger !== 'startup' || !loadLedgerConfig().enableRealtime || !syncStatus.isOnline || !pageVisible()) return false;
-    if (eventSocket || realtimeHealthy) return false;
+async function warmReplayCursor(trigger: SyncTrigger, context: ActiveContext): Promise<number> {
+    if (trigger !== 'startup' || !loadLedgerConfig().enableRealtime || !syncStatus.isOnline || !pageVisible()) return 0;
+    if (eventSocket || realtimeHealthy || warmReplay || recoveryHeads.has(scopeKey(context))) return 0;
     const cursor = await getLocalHeadVersion(context);
-    if (cursor === 0 || await maintenanceDue(context, cursor)) return false;
-    return await getPendingCount() === 0;
+    if (cursor === 0 || await maintenanceDue(context, cursor)) return 0;
+    return await getPendingCount() === 0 ? cursor : 0;
 }
 
 /** The socket failed before a warm start's replay finished: catch up over HTTP now, not after the recovery delay. */
 function fallBackFromWarmSocket(): void {
-    if (!awaitingWarmReady) return;
-    awaitingWarmReady = false;
+    if (!warmReplay || warmReplay.fallback) return;
+    warmReplay.fallback = true;
     void runSyncCoordinator('ws_error').catch(setSyncError);
 }
 
@@ -1268,17 +1320,22 @@ export async function sync(trigger: SyncTrigger = 'manual'): Promise<void> {
                     // One cycle per log across tabs: a tab that waits its turn
                     // finds the earlier cycle's downloads and uploads done.
                     await withTabLock(syncCycleLockName(context), async () => {
-                        if (await catchUpOverSocket(trigger, context)) warmSocketScope = scopeKey(context);
-                        else if (!realtimeHealthy || !eventSocket?.isReady()) await download();
+                        const cursor = await warmReplayCursor(trigger, context);
+                        if (cursor) {
+                            warmReplay = beginWarmReplay(scopeKey(context), cursor);
+                            return;
+                        }
+                        const needsDownload = trigger === 'manual' || syncStatus.hasError || !realtimeHealthy
+                            || !eventSocket?.isReady() || recoveryHeads.has(scopeKey(context));
+                        if (needsDownload) await download();
                         if (syncStatus.isOnline) await drainDurableOutbox();
-                        syncStatus.lastSyncedAt = new Date();
-                        syncStatus.hasCompletedSync = true;
-                        markLedgerReachable();
+                        if (needsDownload) confirmSync();
                         syncFailureCount = 0;
                     });
                 }, { trigger });
             } catch (error) {
                 if (error instanceof DOMException && error.name === 'AbortError') return;
+                finishWarmReplay();
                 markLedgerUnreachable(error);
                 syncFailureCount = isTransientSyncFailure(error) ? syncFailureCount + 1 : 0;
                 if (error instanceof AccessSessionExpiredError) {
@@ -1296,7 +1353,7 @@ export async function sync(trigger: SyncTrigger = 'manual'): Promise<void> {
             }
         } finally {
             syncInProgress = false;
-            syncStatus.isSyncing = false;
+            syncStatus.isSyncing = warmReplay !== null;
             syncIdleWaiters.splice(0).forEach((resolve) => resolve());
             if (syncRequestedWhileRunning && !logTransitionActive && !synchronizationSuspended && syncStatus.isOnline) {
                 void runSyncCoordinator('local_commit');
@@ -1343,6 +1400,8 @@ export async function runSyncCoordinator(trigger: SyncTrigger): Promise<void> {
     await sync(trigger);
     if (!synchronizationSuspended && !logTransitionActive && generation === realtimeGeneration && pageVisible()) {
         await initializeRealtime(catchUpRevision !== beforeCatchUp && !syncStatus.hasError ? caughtUpScope : null);
+        // Release the cycle lock before waiting so recovery and local saves can proceed.
+        if (trigger === 'startup') await warmReplay?.completion;
     }
 }
 
@@ -1413,6 +1472,7 @@ export async function handleOnline(): Promise<void> {
 
 export async function handleOffline(): Promise<void> {
     syncStatus.isOnline = false;
+    syncStatus.hasCompletedSync = false;
     syncStatus.isLedgerReachable = false;
     clearRetryWakeup();
     await closeRealtime();

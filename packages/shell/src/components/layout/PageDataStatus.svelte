@@ -5,6 +5,18 @@
     import type { PageResource } from '@hearthlog/runtime/runtime/page-data.svelte.js';
     let { resource }: { resource: PageResource<any> } = $props();
     $effect(() => resource.attach());
+    // A cached resource or named region can paint before the final
+    // loader resolves. Keep this independent of the completion barrier.
+    const hasContent = $derived(resource.hasContent);
+    $effect(() => {
+        if (!hasContent) return;
+        const current = resource;
+        const measurement = current.measurement;
+        let frame = requestAnimationFrame(() => {
+            frame = requestAnimationFrame(() => current.firstPaint(measurement));
+        });
+        return () => cancelAnimationFrame(frame);
+    });
     $effect(() => {
         resource.revision;
         if (resource.pending || !resource.usable || resource.error) return;

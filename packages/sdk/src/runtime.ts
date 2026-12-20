@@ -3,7 +3,7 @@
  * device-local settings. These re-export today's app code; when the platform
  * becomes real packages, modules keep importing `@hearthlog/sdk/runtime`.
  */
-export { deferLocalPage, deferPage, providePageResource } from '@hearthlog/runtime/runtime/page-data.svelte.js';
+export { deferLocalPage, deferPage, trackPageDependencies, providePageResource } from '@hearthlog/runtime/runtime/page-data.svelte.js';
 export { appClock } from '@hearthlog/runtime/runtime/view.js';
 export { tenant } from '@hearthlog/contracts/tenant/config';
 export { get as getDeviceSetting, set as setDeviceSetting } from '@hearthlog/runtime/db/kv.js';
