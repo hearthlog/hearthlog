@@ -65,6 +65,7 @@ export class EventSocket {
     };
 
     private socket: WebSocket | null = null;
+    private readyTimer: ReturnType<typeof setTimeout> | null = null;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private connectionGeneration = 0;
     private reconnectAttempt = 0;
@@ -120,6 +121,7 @@ export class EventSocket {
         this.paused = false;
         this.waitingForResync = false;
         this.connectionGeneration++;
+        this.cancelReadyDeadline();
         this.cancelReconnect();
         const socket = this.socket;
         this.socket = null;
@@ -132,6 +134,7 @@ export class EventSocket {
     pause(): void {
         this.paused = true;
         this.connectionGeneration++;
+        this.cancelReadyDeadline();
         this.cancelReconnect();
         const socket = this.socket;
         this.socket = null;
@@ -177,6 +180,11 @@ export class EventSocket {
         this.state = SocketState.CLOSED;
     }
 
+    private cancelReadyDeadline(): void {
+        if (this.readyTimer) clearTimeout(this.readyTimer);
+        this.readyTimer = null;
+    }
+
     private connect(): void {
         const generation = ++this.connectionGeneration;
         try {
@@ -188,8 +196,18 @@ export class EventSocket {
             this.state = SocketState.CONNECTING;
             socket.onopen = () => this.handleOpen(generation, socket);
             socket.onmessage = (event) => this.handleMessage(generation, socket, event.data);
-            socket.onerror = () =>
-                this.emit('error', new Error('Ledger WebSocket transport error'));
+            socket.onerror = () => {
+                if (this.isSocketCurrent(generation, socket)) this.emit('error', new Error('Ledger WebSocket transport error'));
+            };
+            // Include the handshake. A half-open transport may emit neither error nor close.
+            this.readyTimer = setTimeout(() => {
+                if (!this.isSocketCurrent(generation, socket)) return;
+                this.socket = null;
+                this.state = SocketState.ERROR;
+                socket.close(4000, 'ready timeout');
+                this.emit('error', new Error('Ledger WebSocket did not report ready within 10 seconds'));
+                this.scheduleReconnect();
+            }, 10_000);
             socket.onclose = (event) => this.handleClose(generation, socket, event);
         } catch (cause) {
             if (!this.isCurrent(generation)) return;
@@ -236,11 +254,13 @@ export class EventSocket {
                     if (frame.headVersion < this.receivedVersion) {
                         throw new SocketProtocolError('ready head is behind received events');
                     }
+                    this.cancelReadyDeadline();
                     this.reconnectAttempt = 0;
                     this.state = SocketState.READY;
                     this.emit('ready', frame.headVersion);
                     break;
                 case 'resync_required':
+                    this.cancelReadyDeadline();
                     this.waitingForResync = true;
                     this.state = SocketState.PAUSED;
                     this.emit('resync_required', frame.headVersion, frame.reason);
@@ -262,8 +282,12 @@ export class EventSocket {
 
     private handleClose(generation: number, socket: WebSocket, event: CloseEvent): void {
         if (!this.isSocketCurrent(generation, socket)) return;
+        this.cancelReadyDeadline();
         this.socket = null;
-        if (!this.waitingForResync) this.state = SocketState.CLOSED;
+        // resync_required already handed recovery to HTTP. A second close
+        // signal would race the same recovery with another download.
+        if (this.waitingForResync) return;
+        this.state = SocketState.CLOSED;
         this.emit('close', event);
         this.scheduleReconnect();
     }

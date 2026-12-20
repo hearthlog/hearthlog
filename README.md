@@ -38,7 +38,12 @@ Browser (SvelteKit)
 ```
 
 HTTP is authoritative for append, replay, and recovery. WebSockets only deliver ordered live
-batches. The Ledger protocol is specified in
+batches and replay from the local cursor. On a warm launch the browser can show local data
+while it waits for replay. Sync completes when the device has applied the head announced by
+Ledger or finished HTTP catch-up. A socket that stays silent for ten seconds triggers recovery.
+A tab waiting for another tab’s realtime lock checks over HTTP after one second.
+
+The Ledger protocol is specified in
 [`packages/ledger/docs/`](packages/ledger/docs/), and [`packages/ledger/README.md`](packages/ledger/README.md)
 covers its event policy and backups.
 

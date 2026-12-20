@@ -99,7 +99,9 @@ Notes:
   development site: give them what they need there.
 - `pnpm test` is hermetic and needs no `pnpm -C dev ledger:dev`: `VITE_E2E=1`
   disables network sync and realtime, and the dev server stubs the Ledger
-  contract. It is a handful of journeys that CI runs in one job.
+  contract. CI also runs `pnpm exec playwright test -c tests/playwright.sync.config.ts`
+  with OPFS and normal synchronization enabled. This separate Chromium suite uses a
+  Playwright Ledger fixture and a dedicated Vite server on port 5189.
 - `pnpm -C dev check` (svelte-check) is currently incompatible with the TypeScript 7
   toolchain. Use `pnpm -C dev check:ts`; do not attempt to fix that upstream issue as a
   side quest.

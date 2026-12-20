@@ -74,6 +74,7 @@ jobs:
           fi
       - run: pnpm exec playwright install --with-deps --only-shell chromium
       - run: pnpm test
+      - run: pnpm exec playwright test -c tests/playwright.sync.config.ts
 
   tarballs:
     name: Build the empty example from tarballs
