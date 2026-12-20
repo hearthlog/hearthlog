@@ -802,6 +802,72 @@ describe('real local persistence and sync convergence', () => {
             expect(state.readCursors).toEqual([0]);
         });
 
+        it.each(['visible', 'online'] as const)('shares a warm replay on %s and ignores a retired socket', async trigger => {
+            const { runSyncCoordinator, stopRealtime, syncStatus } = await import('./sync.svelte.js');
+            const a = client(); state.database = a.database;
+            state.events = [event(1)]; state.readCursors = []; state.sockets = []; state.realtimeEnabled = true;
+            syncStatus.isOnline = true;
+            await runSyncCoordinator('startup');
+            await expect.poll(() => state.sockets.length).toBe(1);
+            const retired = state.sockets[0];
+            await stopRealtime();
+            const resume = runSyncCoordinator(trigger);
+            const duplicate = runSyncCoordinator(trigger === 'visible' ? 'online' : 'visible');
+            await expect.poll(() => state.sockets.length).toBe(2);
+            const socket = state.sockets[1];
+            expect(socket.cursor).toBe(1);
+            expect(syncStatus.hasCompletedSync).toBe(false);
+            retired.handlers.get('event')!(event(2));
+            retired.handlers.get('resync_required')!(3, 'gap_too_large');
+            socket.handlers.get('ready')!(1);
+            await Promise.all([resume, duplicate]);
+            expect(syncStatus.hasCompletedSync).toBe(true);
+            expect(state.readCursors).toEqual([0]);
+            expect(a.sqlite.prepare('SELECT COUNT(*) AS n FROM raw_events').get()).toEqual({ n: 1 });
+        });
+
+        it('checks maintenance independently for tenants with the same log ID', async () => {
+            const { runSyncCoordinator, syncStatus } = await import('./sync.svelte.js');
+            const a = client(); state.database = a.database;
+            state.events = [event(1)]; state.readCursors = []; state.sockets = [];
+            syncStatus.isOnline = true;
+            await runSyncCoordinator('startup');
+            const original = state.context;
+            try {
+                state.context = { ...original, tenantId: 'other' };
+                await a.database.insertInto('log_sync_state').values({ tenant_id: 'other', log_id: original.logId,
+                    downloaded_head_version: 1, projected_head_version: 1, last_synced_at: null }).execute();
+                state.realtimeEnabled = true;
+                await runSyncCoordinator('visible');
+                expect(state.readCursors).toEqual([0, 1]);
+                expect(a.sqlite.prepare('SELECT value FROM schema_meta WHERE key = ?')
+                    .get('maintenance-checked:other:' + original.logId)).toBeDefined();
+            } finally {
+                state.context = original;
+            }
+        });
+
+        it('downloads before uploading offline edits on reconnect', async () => {
+            const { runSyncCoordinator, handleOffline, handleOnline, syncStatus } = await import('./sync.svelte.js');
+            const { projectEntityById } = await import('../event/handlers.js');
+            const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+            const a = client(); state.database = a.database;
+            state.events = [event(1)]; state.readCursors = []; state.sockets = [];
+            syncStatus.isOnline = true;
+            await runSyncCoordinator('startup');
+            await handleOffline();
+            await commitLocalEventBatch({ database: a.database, context: state.context,
+                events: [event(3) as never], submissionId: 'offline-save', projectEntity: projectEntityById });
+            state.events.push(event(2));
+            state.realtimeEnabled = true;
+            await handleOnline();
+            await expect.poll(() => state.sockets.length).toBe(1);
+            expect(state.readCursors).toEqual([0, 1]);
+            expect(state.sockets[0].cursor).toBe(3);
+            expect(state.events.map(row => row.id)).toEqual(['event-1', 'event-2', 'event-3']);
+            expect(syncStatus.hasCompletedSync).toBe(true);
+        });
+
         it('falls back to HTTP at once when a warm socket closes before it is ready', async () => {
             const { runSyncCoordinator, stopRealtime, syncStatus } = await import('./sync.svelte.js');
             const a = client(); state.database = a.database;

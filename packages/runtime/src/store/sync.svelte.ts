@@ -599,25 +599,28 @@ function maintenanceCheckKey(context: { tenantId: string; logId: string }): stri
 }
 
 async function lastMaintenanceCheck(context: { tenantId: string; logId: string }): Promise<number> {
-    const remembered = maintenanceCheckedAt.get(context.logId);
+    const remembered = maintenanceCheckedAt.get(maintenanceCheckKey(context));
     if (remembered !== undefined) return remembered;
     const stored = await db.selectFrom('schema_meta').select('value')
         .where('key', '=', maintenanceCheckKey(context)).executeTakeFirst();
     const checkedAt = Number(stored?.value ?? 0) || 0;
-    maintenanceCheckedAt.set(context.logId, checkedAt);
+    maintenanceCheckedAt.set(maintenanceCheckKey(context), checkedAt);
     return checkedAt;
 }
 
 async function recordMaintenanceCheck(context: { tenantId: string; logId: string }): Promise<void> {
     const now = Date.now();
-    maintenanceCheckedAt.set(context.logId, now);
+    maintenanceCheckedAt.set(maintenanceCheckKey(context), now);
     const value = String(now);
     await db.insertInto('schema_meta').values({ key: maintenanceCheckKey(context), value })
         .onConflict((conflict) => conflict.column('key').doUpdateSet({ value })).execute();
 }
 
 async function maintenanceDue(context: { tenantId: string; logId: string }, cursor: number): Promise<boolean> {
-    return cursor === 0 || Date.now() - await lastMaintenanceCheck(context) >= MAINTENANCE_CHECK_INTERVAL_MS;
+    if (cursor === 0) return true;
+    const age = Date.now() - await lastMaintenanceCheck(context);
+    // A clock correction must not suppress maintenance until a future timestamp.
+    return !Number.isFinite(age) || age < 0 || age >= MAINTENANCE_CHECK_INTERVAL_MS;
 }
 
 async function download(options: { checkMaintenance?: boolean } = {}): Promise<number> {
@@ -1194,7 +1197,9 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
     socket.on('open', () => {
         if (socket === eventSocket) syncStatus.isLedgerReachable = true;
     });
-    socket.on('event', enqueueRealtimeEvent);
+    socket.on('event', (event) => {
+        if (socket === eventSocket) enqueueRealtimeEvent(event);
+    });
     socket.on('ready', (headVersion) => {
         void realtimeEventQueue.enqueue(() => handleRealtimeReady(socket, headVersion)).catch((error) => {
             restartRealtimeAfterFailure(socket);
@@ -1203,7 +1208,9 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
     });
     socket.on('resync_required', (headVersion, reason) => {
         void realtimeEventQueue
-            .enqueue(() => resynchronizeRealtime(headVersion, reason))
+            .enqueue(async () => {
+                if (socket === eventSocket) await resynchronizeRealtime(headVersion, reason);
+            })
             .catch(setSyncError);
     });
     socket.on('error', (error: Error) => {
@@ -1232,6 +1239,7 @@ async function connectRealtime(logId: string, generation: number): Promise<void>
 }
 
 async function closeRealtime(): Promise<void> {
+    wakeCycle = null;
     finishWarmReplay();
     clearRealtimeHealthRecovery();
     releaseRealtimeLease();
@@ -1281,14 +1289,18 @@ function confirmSync(): void {
     finishWarmReplay();
 }
 
+function isWakeTrigger(trigger: SyncTrigger): boolean {
+    return trigger === 'startup' || trigger === 'visible' || trigger === 'online';
+}
+
 /**
- * At launch, a device that already holds the log can catch up through the socket alone: it opens at the local
+ * At launch or on resume, a device that already holds the log can catch up through the socket alone: it opens at the local
  * cursor, replays what is missing in order and reports ready, and falls back to HTTP when the gap is too large. That
  * saves the event-page request before the socket opens. Not when realtime is off, the device holds nothing yet, a
  * snapshot check is due, or saves wait to upload (their acknowledgement wants the log caught up first).
  */
 async function warmReplayCursor(trigger: SyncTrigger, context: ActiveContext): Promise<number> {
-    if (trigger !== 'startup' || !loadLedgerConfig().enableRealtime || !syncStatus.isOnline || !pageVisible()) return 0;
+    if (!isWakeTrigger(trigger) || syncStatus.hasError || !loadLedgerConfig().enableRealtime || !syncStatus.isOnline || !pageVisible()) return 0;
     if (eventSocket || realtimeHealthy || warmReplay || recoveryHeads.has(scopeKey(context))) return 0;
     const cursor = await getLocalHeadVersion(context);
     if (cursor === 0 || await maintenanceDue(context, cursor)) return 0;
@@ -1308,6 +1320,7 @@ export async function sync(trigger: SyncTrigger = 'manual'): Promise<void> {
         syncRequestedWhileRunning = true;
         return;
     }
+    const generation = realtimeGeneration;
     syncInProgress = true;
     syncStatus.isSyncing = true;
     try {
@@ -1322,6 +1335,9 @@ export async function sync(trigger: SyncTrigger = 'manual'): Promise<void> {
                     await withTabLock(syncCycleLockName(context), async () => {
                         const cursor = await warmReplayCursor(trigger, context);
                         if (cursor) {
+                            // A hide, disconnect or log switch can cancel this wake during the SQLite reads.
+                            if (generation !== realtimeGeneration || !syncStatus.isOnline || !pageVisible()
+                                || synchronizationSuspended || logTransitionActive) return;
                             warmReplay = beginWarmReplay(scopeKey(context), cursor);
                             return;
                         }
@@ -1376,7 +1392,23 @@ async function pruneSettledStateNowAndThen(): Promise<void> {
     }
 }
 
+// Browsers can deliver visibility and online together. Share the same replay
+// and its confirmation, without holding up saves, manual sync or HTTP recovery.
+let wakeCycle: Promise<void> | null = null;
+
 export async function runSyncCoordinator(trigger: SyncTrigger): Promise<void> {
+    if (!isWakeTrigger(trigger) || !syncStatus.isOnline || !pageVisible()) return coordinateSync(trigger);
+    if (wakeCycle) return wakeCycle;
+    const cycle = coordinateSync(trigger);
+    wakeCycle = cycle;
+    try {
+        await cycle;
+    } finally {
+        if (wakeCycle === cycle) wakeCycle = null;
+    }
+}
+
+async function coordinateSync(trigger: SyncTrigger): Promise<void> {
     if (synchronizationSuspended || logTransitionActive) return;
     // Another tab changed the data while this one was hidden.
     if (remoteChangePending && pageVisible()) {
@@ -1395,13 +1427,20 @@ export async function runSyncCoordinator(trigger: SyncTrigger): Promise<void> {
         return;
     }
 
-    const beforeCatchUp = catchUpRevision;
     const generation = realtimeGeneration;
+    // A previous wake may still be unwinding after the tab went offline.
+    // Wait for it before opening a socket or deciding whether HTTP is needed.
+    if (isWakeTrigger(trigger) && syncInProgress) {
+        await new Promise<void>(resolve => syncIdleWaiters.push(resolve));
+        if (generation !== realtimeGeneration || synchronizationSuspended || logTransitionActive
+            || !pageVisible() || !syncStatus.isOnline) return;
+    }
+    const beforeCatchUp = catchUpRevision;
     await sync(trigger);
     if (!synchronizationSuspended && !logTransitionActive && generation === realtimeGeneration && pageVisible()) {
         await initializeRealtime(catchUpRevision !== beforeCatchUp && !syncStatus.hasError ? caughtUpScope : null);
         // Release the cycle lock before waiting so recovery and local saves can proceed.
-        if (trigger === 'startup') await warmReplay?.completion;
+        if (isWakeTrigger(trigger)) await warmReplay?.completion;
     }
 }
 

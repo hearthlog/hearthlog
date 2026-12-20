@@ -136,17 +136,21 @@ Checked in the browser on the e2e build: going back to the entity list shows its
 
 ## Phase 5: warm sync
 
-Implemented on `perf/warm-start`. All in `store/sync.svelte.ts`.
+The launch path in `store/sync.svelte.ts` also handles a visible tab resuming or coming back online.
 
 - **Maintenance check remembered across reloads.** The hourly snapshot check time is kept in `schema_meta`
-  (`maintenance-checked:<tenant>:<log>`), not only in memory, so a reload within the hour skips the
-  `getLogMaintenance` request. (`schema_meta` rather than `log_sync_state`: no schema change.)
+  (`maintenance-checked:<tenant>:<log>`). The in-memory cache uses the same key. A reload within the hour skips
+  `getLogMaintenance`. A timestamp in the future forces a new check after a clock correction.
 - **Restore support:** already asked once per client session (`capabilitiesChecked` in the HTTP client); nothing to do.
-- **Warm start over the socket.** At launch (`startup` trigger), a device that already holds the log, has nothing
+- **Warm start over the socket.** On `startup`, `visible` or `online`, a device that already holds the log, has nothing
   waiting to upload, is online and visible, has realtime on and no snapshot check due, skips the HTTP download. The
   socket opens at the local cursor, replays what is missing in order and reports ready; a large gap still goes back to
   HTTP through `resynchronizeRealtime`. If the socket errors or closes before it is ready, a catch-up over HTTP starts
-  at once instead of after the 5 s recovery delay. Every other case keeps the download first.
+  at once instead of after the 5 s recovery delay. Pending edits, previous sync errors and known gaps keep the
+  HTTP recovery path. An already healthy socket stays connected.
+- **Overlapping wake events.** Visibility and network events share one sync cycle and wait for confirmation.
+  Hiding the tab, going offline or switching logs retires the cycle. Late events and resync requests from the
+  old socket cannot start work on its replacement. Manual sync, local saves and recovery run independently.
 - **Prefetch.** While a full 512-event page is projected, the next page is already requested; it is used only when
   projection ended exactly where it starts.
 - **Version lookups.** `currentVersionsFor` reads `entity_versions` with one `IN` query per 500 entities instead of
@@ -154,8 +158,8 @@ Implemented on `perf/warm-start`. All in `store/sync.svelte.ts`.
 - **History index when idle.** `ensureHistoryIndex` after a sync waits for `requestIdleCallback` (at most 5 s), so it
   does not compete with the first page's queries. Planner statistics already moved to idle time in phase 1.
 
-The convergence suite covers both warm-start paths (caught up over the socket with no event-page request; fallback to
-HTTP when the socket closes before ready); the existing gap-too-large case covers prefetch.
+The convergence suite checks socket-only launch and resume, overlapping wake events, retired sockets,
+offline edits, maintenance isolation between tenants, fallback before ready and paginated gap recovery.
 
 Batched acknowledgement is not repeated here: deliveries 2 and 5 of the sync plan already made it one transaction and
 added `append-batch-v1`.
