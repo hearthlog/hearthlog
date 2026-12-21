@@ -79,8 +79,8 @@ Implemented on `perf/warm-start`.
 - The Calendar page depends on every module key, so it still refreshes for any module change; that is correct, since
   it shows module data.
 
-The gain is the open page not reloading after a remote batch it does not show, and the native app (which hears the
-same keys through `announceInvalidation`) refreshing less. It is the base for phase 4's cache eviction.
+The gain is the open page not reloading after a remote batch it does not show. It is the base for phase 4's cache
+eviction.
 
 Verification: `store/refresh-targets.test.ts` (mapping, longest prefix, unknown types, modules not in the build), the
 sync convergence suite unchanged.

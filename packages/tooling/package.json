@@ -61,7 +61,6 @@
     }
   },
   "devDependencies": {
-    "@hearthlog/generated": "workspace:*",
-    "@sinclair/typebox": "0.34.52"
+    "@hearthlog/generated": "workspace:*"
   }
 }
