@@ -1,7 +1,7 @@
 /**
  * Which refresh keys (`app:stash`, `app:finance`, ...) the runtime just invalidated, for readers outside SvelteKit's
- * load functions: the native engine forwards them to its app as `native:changed`. Every place that invalidates page
- * data by key also announces it here.
+ * load functions: sync drops the kept pages they affect. Every place that invalidates page data by key also
+ * announces it here.
  */
 
 type Listener = (keys: readonly string[]) => void;

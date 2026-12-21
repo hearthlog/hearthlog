@@ -13,7 +13,7 @@ import { workspaceIsReady } from "@hearthlog/ui/state/readiness.js";
 /**
  * Opens another log: prepares a fork's files first, then switches the read target, syncs it, and refreshes every
  * view. Returns false when there is nothing to switch to (the workspace is not open, or the log is unknown); throws
- * when the switch fails. The shell layout and the native engine both switch through it.
+ * when the switch fails.
  */
 export async function switchLog(logId: string, options: { onPreparing?: (name: string) => void } = {}): Promise<boolean> {
     if (!workspaceIsReady() || !logId) return false;

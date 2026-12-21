@@ -19,7 +19,7 @@ let initialSyncStarted = false;
 export type InitialSyncOutcome = "success" | "offline" | "skipped" | "failed";
 
 export interface WorkspaceSyncOptions {
-    /** Runs the initial network sync; the layout waits for first paint, the native engine starts at once. */
+    /** Runs the initial network sync; the layout waits for first paint. */
     defer?: (start: () => void) => () => void;
     /** Called once the first network sync settles, with how it went. */
     onInitialSync?: (outcome: InitialSyncOutcome) => void;
@@ -28,7 +28,7 @@ export interface WorkspaceSyncOptions {
 /**
  * Opens the workspace and keeps it in sync: the first network sync, the logs list refresh, sync
  * on becoming visible (or realtime stopping while hidden), and the online and offline events.
- * Shared by the shell layout and the native engine route. Returns the cleanup.
+ * Returns the cleanup.
  */
 export function startWorkspaceSync(
     workspace: { ready: Promise<{ schemaRebuilt: boolean }> },
