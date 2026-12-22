@@ -101,9 +101,10 @@ The coordinator runs up to six independent tasks at a time. Use `--jobs N`
 it caps concurrency at four workers or one fewer than the number of available
 CPUs, whichever is smaller, with a minimum of one worker. If the five-minute
 load average at startup exceeds twice the available CPU count, the coordinator
-caps local builds at two and budgets half the CPUs for their worker pools.
-Vitest and Rayon divide the CPU budget among those builds unless you set
-`VITEST_MAX_WORKERS` or `RAYON_NUM_THREADS`. Network concurrency is unchanged.
+caps local builds at two and runs one Vitest worker and one Rayon thread
+per build. Otherwise it divides the available CPUs among builds. Explicit
+`VITEST_MAX_WORKERS` and `RAYON_NUM_THREADS` values take precedence. Network
+concurrency is unchanged.
 
 Use `--jobs 1` to serialize coordinator tasks. This option
 does not change the release identity or the separate Actions job that

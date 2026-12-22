@@ -92,7 +92,7 @@ export class Coordinator {
         const busy = (dependencies.load ?? loadavg()[1]) > 2 * cpus;
         this.localJobs = Math.min(this.jobs, defaultConcurrency(), busy ? 2 : Infinity);
         // Each Vite/Vitest invocation otherwise sizes its own pool for the entire machine.
-        const threads = String(Math.max(1, Math.floor(cpus / this.localJobs / (busy ? 2 : 1))));
+        const threads = busy ? '1' : String(Math.max(1, Math.floor(cpus / this.localJobs)));
         this.buildEnv = { VITEST_MAX_WORKERS: process.env.VITEST_MAX_WORKERS ?? threads,
             RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS ?? threads };
         this.fetch = dependencies.fetch ?? fetch;

@@ -342,6 +342,8 @@ test('sustained load limits local builds independently of network tasks and rele
     const idle = new Coordinator(config, options, directory, { ...dependencies, load: 0 });
     assert.equal(busy.localJobs, Math.min(2, idle.localJobs));
     assert.equal(busy.jobs, 6);
+    assert.equal(busy.buildEnv.VITEST_MAX_WORKERS, process.env.VITEST_MAX_WORKERS ?? '1');
+    assert.equal(busy.buildEnv.RAYON_NUM_THREADS, process.env.RAYON_NUM_THREADS ?? '1');
     assert.equal(busy.id, idle.id);
 });
 
