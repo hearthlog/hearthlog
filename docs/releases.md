@@ -99,9 +99,13 @@ renames or reads secrets. `whenCore` limits a migration to the intended core ran
 The coordinator runs up to six independent tasks at a time. Use `--jobs N`
 (1–32) to change that limit, including on resume. For local builds and packing
 it caps concurrency at four workers or one fewer than the number of available
-CPUs, whichever is smaller, with a minimum of one worker. Vitest and Rayon
-divide the available CPUs among those workers unless you set
-`VITEST_MAX_WORKERS` or `RAYON_NUM_THREADS`. On a busy machine, try `--jobs 2`. Use `--jobs 1` to serialize coordinator tasks. This option
+CPUs, whichever is smaller, with a minimum of one worker. If the five-minute
+load average at startup exceeds twice the available CPU count, the coordinator
+caps local builds at two and budgets half the CPUs for their worker pools.
+Vitest and Rayon divide the CPU budget among those builds unless you set
+`VITEST_MAX_WORKERS` or `RAYON_NUM_THREADS`. Network concurrency is unchanged.
+
+Use `--jobs 1` to serialize coordinator tasks. This option
 does not change the release identity or the separate Actions job that
 publishes up to three core packages at once.
 

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, readdirSync, cpSync, openSync, closeSync, realpathSync } from 'node:fs';
-import { availableParallelism, hostname } from 'node:os';
+import { availableParallelism, hostname, loadavg } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { defaultConcurrency, mapWithConcurrency } from '../../packages/tooling/src/deploy/async-utils.ts';
@@ -87,9 +87,12 @@ export class Coordinator {
         this.options = options;
         this.directory = directory;
         this.jobs = options.jobs;
-        this.localJobs = Math.min(this.jobs, defaultConcurrency());
+        // The five-minute average avoids reacting to a short burst during checkout.
+        const cpus = availableParallelism();
+        const busy = (dependencies.load ?? loadavg()[1]) > 2 * cpus;
+        this.localJobs = Math.min(this.jobs, defaultConcurrency(), busy ? 2 : Infinity);
         // Each Vite/Vitest invocation otherwise sizes its own pool for the entire machine.
-        const threads = String(Math.max(1, Math.floor(availableParallelism() / this.localJobs)));
+        const threads = String(Math.max(1, Math.floor(cpus / this.localJobs / (busy ? 2 : 1))));
         this.buildEnv = { VITEST_MAX_WORKERS: process.env.VITEST_MAX_WORKERS ?? threads,
             RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS ?? threads };
         this.fetch = dependencies.fetch ?? fetch;

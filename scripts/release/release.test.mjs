@@ -335,6 +335,16 @@ test('registry authentication errors stop immediately without polling or retry',
     assert.ok(calls[0].args.includes('https://npm.pkg.github.com'));
 });
 
+test('sustained load limits local builds independently of network tasks and release identity', (t) => {
+    const { config, options, directory, dependencies } = coordinator(t);
+    const busy = new Coordinator(config, options, directory, { ...dependencies, load: 100000 });
+    busy.save();
+    const idle = new Coordinator(config, options, directory, { ...dependencies, load: 0 });
+    assert.equal(busy.localJobs, Math.min(2, idle.localJobs));
+    assert.equal(busy.jobs, 6);
+    assert.equal(busy.id, idle.id);
+});
+
 test('registry rounds bound concurrency, probe public tarballs and retry only missing packages', async (t) => {
     let active = 0, peak = 0, probes = 0;
     const { instance, calls } = coordinator(t, { run: async (_, args) => {
