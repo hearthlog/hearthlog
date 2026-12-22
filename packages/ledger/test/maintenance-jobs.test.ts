@@ -43,7 +43,12 @@ async function alarmsUntilDone(stub: ReturnType<typeof env.LEDGER_APP.getByName>
     for (let index = 0; index < limit; index++) {
         const status = (await state())?.status;
         if (status === "complete" || status === "failed" || status === "paused") return status;
-        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        // A scheduled alarm may finish the job between the status read and the manual trigger.
+        if (!await runDurableObjectAlarm(stub)) {
+            const current = (await state())?.status;
+            expect(current).toBe("complete");
+            return current;
+        }
     }
     throw new Error("maintenance did not finish");
 }
