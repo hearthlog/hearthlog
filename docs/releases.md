@@ -106,9 +106,11 @@ per build. Otherwise it divides the available CPUs among builds. Explicit
 `VITEST_MAX_WORKERS` and `RAYON_NUM_THREADS` values take precedence. Network
 concurrency is unchanged.
 
-Use `--jobs 1` to serialize coordinator tasks. This option
-does not change the release identity or the separate Actions job that
-publishes up to three core packages at once.
+Use `--jobs 1` to serialize coordinator tasks and start with local candidate
+validation. Use `--local` for local checks with normal coordinator parallelism.
+Neither option changes release identity. A candidate already dispatched to
+Actions stays bound to its original run. The separate npm job publishes up
+to six core packages at once.
 
 Each execution reports wall-clock durations in the terminal. The
 `attempts` array in `state.json` records the limits, start time in Unix
@@ -116,6 +118,36 @@ milliseconds and a map of stages with start offsets, durations in milliseconds
 and outcomes. Use `stages.total.durationMs` for the whole attempt. Individual
 stages can overlap or include other stages. A resume appends a new attempt
 and keeps prior checkpoints, including those from older coordinator versions.
+
+## Distributed core validation
+
+A new coordinated core release automatically uses `.github/workflows/candidate.yml`
+when the remote core main snapshot contains both the Candidate workflow and
+promotion support in Release. Older checkouts, other core branches, module-only
+releases and local mode keep the existing validation path. Preview stays offline.
+
+The read-only Candidate workflow packs the proposed version while four independent
+jobs run script checks, types, unit tests and Ledger tests. As soon as the inspected
+bundle is available, up to six Actions runners compose and test public modules
+against it. At the same time the coordinator downloads those exact tarballs and
+checks the other modules and complete candidate site locally.
+
+Only public `hearthlog-module-*` repositories under the core owner with public npm
+publishing and confirmed public GitHub visibility qualify. The public matrix
+contains the repository, commit, proposed module version when changed, and a
+digest of its planned package and contract. Private packages, custom registries
+and `sourceRef` overrides stay local. Keep the coordinator running until the
+receipt arrives. The hosted jobs use the repository token and need no new
+cross-repository secret. Runner availability and environment approval times
+can affect elapsed time.
+
+After both sides pass, Release checks the successful workflow run, source SHA,
+version, coordinator ID, matrix fingerprint, artifact ID and package digest before
+tagging. It promotes the inspected tarballs through the protected npm job. The
+standalone Release workflow still builds and checks its own bundle. Candidate
+has no publishing rights. A failed or uncertain run stops the release. Resume
+the original request to rediscover the run, or use `--retry-failed` for failed
+jobs. If the artifact expired, reconcile release state before starting over.
 
 ## Sequence and validation
 
@@ -129,8 +161,9 @@ and keeps prior checkpoints, including those from older coordinator versions.
    candidate core/module overrides and the existing published versions for
    unchanged modules. Generate locks, run its type check,
    build public Workers/frontend, read the deploy plan, and seal/verify artifacts.
-4. Dispatch the core Release workflow with `version`, `release_id`, and
-   `expected_sha`. It refuses a source commit different from the validated one.
+4. Dispatch the core Release workflow with `version`, `release_id`,
+   `expected_sha` and the candidate reference when available. It refuses a
+   source commit different from the validated one.
    Wait for the exact correlated run and all published core packages. Check
    registry metadata in parallel and probe public npm tarballs for availability.
    Private registries use authenticated pnpm metadata checks and the subsequent
@@ -142,12 +175,17 @@ and keeps prior checkpoints, including those from older coordinator versions.
    the exact validated merged tree. Wait for tag-triggered publishing and registry
    availability. Public npm and private GitHub Packages remain separate.
 6. After all modules succeed, refresh tenant dependencies and locks from
-   published packages, validate again, and open one tenant PR. After merge, wait for that exact commit's deploy run
-   and download its `receipt` artifact. An unchanged tenant requires no deployment.
+   published packages, check versions, locks and types, and open one tenant PR.
+   For a distributed release with `--merge` and the standard artifact workflow,
+   the tenant PR performs the final registry build and plan. The coordinator
+   requires the successful deploy workflow and its sealed artifact for that PR
+   head and run attempt before merging. Other releases also build locally.
+   After merge, wait for that exact commit's deploy run and download its
+   `receipt` artifact. An unchanged tenant requires no deployment.
 
 Compatible modules need no version bump. For an incompatible platform dependency
-range, the coordinator appends `|| <exact-tested-version>`, preserving the old
-supported range without promising compatibility with untested future releases.
+range, the coordinator sets one caret range for the target compatibility line,
+such as `^0.14.0`.
 It updates all declared platform dependencies, peers, and development dependencies,
 not only SDK. The implementation supports stable exact versions, numeric
 comparators, caret, tilde, `*`, and `||`; unsupported range syntax fails explicitly.

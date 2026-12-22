@@ -11,12 +11,14 @@
  * A package that stays private is listed in `PRIVATE`, so making one private by accident fails too.
  */
 
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
+import { defaultConcurrency, mapWithConcurrency } from '../packages/tooling/src/deploy/async-utils.js';
 import { bundleDigest } from './release/bundle.mjs';
 import { auditFiles } from '../packages/tooling/src/security/audit-push.js';
 import { loadForbiddenList } from '../packages/tooling/src/security/forbidden-identities.js';
@@ -62,14 +64,18 @@ const manifests: { name: string; version: string }[] = [];
 if (output) mkdirSync(output, { recursive: true });
 let published = 0;
 try {
-    for (const folder of readdirSync(join(REPOSITORY, 'packages')).sort()) {
+    const folders = readdirSync(join(REPOSITORY, 'packages')).sort();
+    // In Actions the pack job has its own runner. Locally it shares the coordinator's CPU budget.
+    const jobs = process.env.GITHUB_ACTIONS === 'true' ? defaultConcurrency() : 1;
+    const run = promisify(execFile);
+    await mapWithConcurrency(folders, jobs, async (folder) => {
         const directory = join(REPOSITORY, 'packages', folder);
-        if (!existsSync(join(directory, 'package.json'))) continue;
+        if (!existsSync(join(directory, 'package.json'))) return;
         const source = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as Manifest;
         const fail = (message: string) => problems.push(`${source.name}: ${message}`);
         if (source.private) {
             if (!(source.name in PRIVATE)) fail('is private but not listed in PRIVATE');
-            continue;
+            return;
         }
         if (source.name in PRIVATE) fail('is listed in PRIVATE but is not private');
         if (!source.license) fail('has no license');
@@ -79,10 +85,11 @@ try {
 
         const destination = join(work, folder);
         mkdirSync(destination, { recursive: true });
-        const packed = spawnSync('pnpm', ['pack', '--pack-destination', destination], { cwd: directory, encoding: 'utf8' });
-        if (packed.status !== 0) {
-            fail(`pnpm pack failed: ${packed.stderr.trim()}`);
-            continue;
+        try {
+            await run('pnpm', ['pack', '--pack-destination', destination], { cwd: directory, maxBuffer: 16 * 1024 * 1024 });
+        } catch (error) {
+            fail(`pnpm pack failed: ${error instanceof Error ? error.message : String(error)}`);
+            return;
         }
         const tarball = readdirSync(destination).find((name) => name.endsWith('.tgz'))!;
         const unpacked = join(destination, 'unpacked');
@@ -90,7 +97,7 @@ try {
         const extracted = spawnSync('tar', ['xzf', join(destination, tarball), '-C', unpacked, '--strip-components=1']);
         if (extracted.status !== 0) {
             fail('could not unpack the tarball');
-            continue;
+            return;
         }
         published++;
         unpackedRoots.push(unpacked);
@@ -118,7 +125,7 @@ try {
             }
         }
         console.log(`${manifest.name}@${manifest.version}: ${files.length} files`);
-    }
+    });
 
     let list;
     try {

@@ -74,8 +74,8 @@ export function parseArgs(argv) {
     const positional = [];
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
-        if (['--execute', '--merge', '--retry-failed'].includes(arg)) {
-            options[{ '--execute': 'execute', '--merge': 'merge', '--retry-failed': 'retryFailed' }[arg]] = true;
+        if (['--execute', '--merge', '--retry-failed', '--local'].includes(arg)) {
+            options[{ '--execute': 'execute', '--merge': 'merge', '--retry-failed': 'retryFailed', '--local': 'local' }[arg]] = true;
         } else if (['--config', '--tenant', '--core', '--module', '--jobs'].includes(arg)) {
             const value = argv[++i];
             if (!value || value.startsWith('-')) throw new Error(`${arg} requires a value`);

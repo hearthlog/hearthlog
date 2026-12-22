@@ -13,9 +13,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { settleWithConcurrency } from '../packages/tooling/src/deploy/async-utils.js';
+import { settleWithConcurrency } from '../packages/tooling/src/deploy/async-utils.ts';
 import { packageFile, verifyBundle } from './release/bundle.mjs';
-import { publishedPackages } from './release-version.js';
+import { publishedPackages } from './release-version.ts';
 
 const root = resolve(fileURLToPath(import.meta.url), '../..');
 const dryRun = process.argv.includes('--dry-run');
@@ -26,7 +26,7 @@ if (!out) throw new Error('Missing checked package directory');
 verifyBundle(out, packages.map((file) => file.manifest), process.env.HEARTHLOG_PACK_DIGEST);
 // Drain the pool before reporting failures
 // so a retry can skip versions that made it to the registry.
-const results = await settleWithConcurrency(packages, 3, async (file) => {
+const results = await settleWithConcurrency(packages, 6, async (file) => {
     const { name, version } = file.manifest;
     const directory = dirname(file.path);
     const spec = `${name}@${version}`;
