@@ -222,6 +222,8 @@ locally.
 For a coordinated core → modules → site upgrade, use the optional
 [workspace release coordinator](docs/releases.md). It validates the full site before core publication,
 opens downstream dependency PRs, and resumes across publishing and deployment steps.
+Independent checkouts, module checks, release PRs and registry checks run in parallel.
+Use `--jobs 1` for serial coordination or see the release guide for timing data and limits.
 
 ## Security
 

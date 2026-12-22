@@ -13,6 +13,7 @@ Preview only by default; no network requests or changes.
   --execute       Validate, publish through Actions, and open downstream PRs
   --merge         Merge passing PRs and continue to tenant deployment
   --retry-failed  Explicitly rerun failed Actions jobs when resuming
+  --jobs N        Concurrent tasks (1–32, default 6, local builds also CPU-limited)
   --config FILE   Workspace inventory (required)
 
 Repeat the same command to resume. GitHub environment approvals still apply.

@@ -94,27 +94,50 @@ idempotent and refuse conflicting destination values. Only tenant/deployment JSO
 and `tenants.json` inside the checkout can be edited. Nothing infers configuration
 renames or reads secrets. `whenCore` limits a migration to the intended core range.
 
+## Parallelism and timing
+
+The coordinator runs up to six independent tasks at a time. Use `--jobs N`
+(1–32) to change that limit, including on resume. For local builds and packing
+it caps concurrency at four workers or one fewer than the number of available
+CPUs, whichever is smaller, with a minimum of one worker. Vitest and Rayon
+divide the available CPUs among those workers unless you set
+`VITEST_MAX_WORKERS` or `RAYON_NUM_THREADS`. On a busy machine, try `--jobs 2`. Use `--jobs 1` to serialize coordinator tasks. This option
+does not change the release identity or the separate Actions job that
+publishes up to three core packages at once.
+
+Each execution reports wall-clock durations in the terminal. The
+`attempts` array in `state.json` records the limits, start time in Unix
+milliseconds and a map of stages with start offsets, durations in milliseconds
+and outcomes. Use `stages.total.durationMs` for the whole attempt. Individual
+stages can overlap or include other stages. A resume appends a new attempt
+and keeps prior checkpoints, including those from older coordinator versions.
+
 ## Sequence and validation
 
-1. Snapshot remote branches in isolated clones. Save the request and immutable
+1. Snapshot remote branches in parallel in isolated clones. Save the request and immutable
    source SHAs in `.releases/<request-hash>/state.json` beside the inventory.
 2. For a core release, run core checks and pack all core packages with the proposed
    version. For a module release, pack the proposed module. Test module sources
    in isolated composed sites against the exact candidate core (or chosen published
    core), including their unit tests. Test every installed module for core changes.
-3. Build the complete tenant using candidate core/module overrides and its existing
-   published versions for unchanged modules. Generate locks, run its type check,
+3. Alongside the isolated module checks, build the complete tenant using
+   candidate core/module overrides and the existing published versions for
+   unchanged modules. Generate locks, run its type check,
    build public Workers/frontend, read the deploy plan, and seal/verify artifacts.
 4. Dispatch the core Release workflow with `version`, `release_id`, and
    `expected_sha`. It refuses a source commit different from the validated one.
-   Wait for the exact correlated run and all published core packages.
-5. Commit required module package/manifest/lock changes on release branches, open
-   PRs, and stop for merge. `--merge` waits for checks and merges using
+   Wait for the exact correlated run and all published core packages. Check
+   registry metadata in parallel and probe public npm tarballs for availability.
+   Private registries use authenticated pnpm metadata checks and the subsequent
+   tenant install to retrieve their packages.
+5. Release changed modules in parallel, committing package/manifest/lock changes
+   on their release branches. In manual mode, open all necessary PRs and report
+   them together. `--merge` waits for checks and merges using
    `--match-head-commit`; branch rules and merge queues are respected. Tag only
    the exact validated merged tree. Wait for tag-triggered publishing and registry
    availability. Public npm and private GitHub Packages remain separate.
-6. Refresh tenant dependencies and locks from published packages, validate again,
-   and open one tenant PR. After merge, wait for that exact commit's deploy run
+6. After all modules succeed, refresh tenant dependencies and locks from
+   published packages, validate again, and open one tenant PR. After merge, wait for that exact commit's deploy run
    and download its `receipt` artifact. An unchanged tenant requires no deployment.
 
 Compatible modules need no version bump. For an incompatible platform dependency
@@ -154,6 +177,11 @@ inspect the failed job and its npm trusted publisher configuration before
 retrying. A missing or mismatched publisher can produce that response. Correct
 the registry authorization, then repeat the same command with `--retry-failed`
 to rerun failed jobs; the existing release commit, tag, and PR are reused.
+
+A hard error stops new tasks in that batch. Already active tasks finish and
+may merge, tag or publish their modules even if another module failed. The
+coordinator waits for them before returning. Tenant preparation stays blocked
+until all required module releases and package checks pass.
 
 State writes are atomic. A workspace lock prevents overlapping commands and can
 recover from a dead process on the same host. Do not share a running state directory

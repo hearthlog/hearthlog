@@ -41,7 +41,11 @@ function coordinator(t, overrides = {}) {
 }
 
 test('CLI parses the three operations, repeated modules, and rejects ambiguous input', () => {
-    assert.equal(parseArgs(['core', '0.2.0', '--tenant', 'home']).execute, false);
+    const base = ['core', '0.2.0', '--tenant', 'home'];
+    assert.equal(parseArgs(base).execute, false);
+    assert.equal(parseArgs(base).jobs, 6);
+    assert.equal(parseArgs([...base, '--jobs', '1']).jobs, 1);
+    for (const jobs of ['0', '1.2', 'NaN', '33']) assert.throws(() => parseArgs([...base, '--jobs', jobs]));
     assert.deepEqual(parseArgs(['core', '0.2.0', '--tenant', 'home', '--module', 'photos@1.1.0']).modules, { photos: '1.1.0' });
     assert.equal(parseArgs(['module', 'photos', '1.1.0', '--tenant', 'home']).kind, 'module');
     assert.equal(parseArgs(['tenant', 'home', '--module', 'photos@1.1.0']).tenant, 'home');
@@ -243,6 +247,30 @@ test('candidate validation failure stops before any workflow, PR, or tag publica
     assert.deepEqual(calls.map(({ program, args }) => [program, args[0]]), [['gh', 'auth']]);
 });
 
+test('parallel snapshots preserve aliases and all package checks finish before tenant adoption', async (t) => {
+    const { instance, paths, options, config } = coordinator(t);
+    const order = [];
+    let releaseCore;
+    const ready = new Promise((resolve) => { releaseCore = resolve; });
+    instance.clone = async (key) => {
+        if (key === 'core') await ready;
+        if (key === 'module-photos') releaseCore();
+        order.push(key);
+        return key === 'module-photos' ? paths.modules.photos : paths[key];
+    };
+    instance.validateCandidates = async (plan, snapshots) => {
+        assert.deepEqual(snapshots, paths);
+        assert.deepEqual(plan, makePlan(config, options, paths));
+        order.push('validated');
+    };
+    instance.publishCore = async () => order.push('published');
+    instance.waitPackages = async (items) => order.push(items.map((item) => item.name).sort());
+    instance.prepareTenant = async () => { order.push('tenant ready'); return null; };
+    await instance.execute();
+    assert.deepEqual(order, ['tenant', 'module-photos', 'core', 'validated', 'published',
+        ['@hearthlog/czech', '@hearthlog/sdk', '@hearthlog/tooling'], ['@private/module-photos'], 'tenant ready']);
+});
+
 test('uncertain dispatch is saved before the call and cannot dispatch twice on resume', async (t) => {
     const { instance, calls, config, options, directory, dependencies } = coordinator(t, { run: async (program, args) => {
         if (program === 'gh' && args[0] === 'workflow') throw new Error('connection lost after sending');
@@ -307,6 +335,66 @@ test('registry authentication errors stop immediately without polling or retry',
     assert.ok(calls[0].args.includes('https://npm.pkg.github.com'));
 });
 
+test('registry rounds bound concurrency, probe public tarballs and retry only missing packages', async (t) => {
+    let active = 0, peak = 0, probes = 0;
+    const { instance, calls } = coordinator(t, { run: async (_, args) => {
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        const stdout = JSON.stringify({ version: '1.0.0', 'dist.tarball': `https://registry.npmjs.org/${args[1]}.tgz` });
+        return { code: 0, stdout };
+    } });
+    instance.jobs = 2;
+    instance.fetch = async (url, options) => {
+        assert.equal(options.headers.Range, 'bytes=0-0');
+        assert.equal(options.redirect, 'error');
+        assert.doesNotMatch(url.pathname, /private/);
+        return ++probes === 1 ? { status: 404, ok: false } : { status: 206, ok: true };
+    };
+    await instance.waitPackages([{ name: 'first' }, { name: 'second' }, { name: 'private', registry: 'https://npm.pkg.github.com' }]
+        .map((item) => ({ ...item, version: '1.0.0' })));
+    assert.equal(peak, 2);
+    assert.equal(probes, 3);
+    assert.deepEqual(calls.map(({ args }) => args[1]), ['first@1.0.0', 'second@1.0.0', 'private@1.0.0', 'first@1.0.0']);
+    instance.fetch = async () => ({ status: 403, ok: false });
+    await assert.rejects(instance.waitPackages([{ name: 'first', version: '1.0.0' }]), /HTTP 403/);
+});
+
+test('release waits for active publications on failure, skips queued work and resumes with a different limit', async (t) => {
+    const { instance, config, options, directory, dependencies } = coordinator(t);
+    const started = [];
+    const aliases = ['photos', 'books', 'music'];
+    instance.state.steps.plan = { kind: 'core', core: '0.1.9', publishCore: true, platformNames: ['sdk'], tenant: 'home',
+        modules: aliases.map((alias) => ({ alias, name: alias, manifest: {}, changes: [], changed: true, version: '1.0.0' })) };
+    instance.jobs = 2;
+    instance.clone = async () => directory;
+    instance.validateCandidates = async () => {};
+    instance.publishCore = async () => {};
+    instance.waitPackages = async (items) => assert.deepEqual(items.map((item) => item.name), ['sdk']);
+    instance.publishModule = async ({ alias }) => {
+        started.push(alias);
+        if (alias === 'photos') throw new Error('photos failed');
+        await new Promise((resolve) => setImmediate(resolve));
+        await instance.step(`module-${alias}:tag`, async () => true);
+    };
+    await assert.rejects(instance.execute(), /photos failed/);
+    assert.deepEqual(started, ['photos', 'books']);
+    const resumed = new Coordinator(config, { ...options, jobs: 1 }, directory, dependencies);
+    assert.equal(resumed.state.steps['module-books:tag'], true);
+    assert.equal(resumed.state.attempts[0].stages['module-books:publish'].status, 'success');
+    assert.equal(resumed.state.attempts[0].stages.total.status, 'failed');
+    assert.equal(resumed.state.steps['tenant:prepare'], undefined);
+    resumed.clone = instance.clone;
+    resumed.publishCore = instance.publishCore;
+    resumed.waitPackages = instance.waitPackages;
+    resumed.publishModule = async ({ alias }) => { throw new Pending(`Review ${alias}`); };
+    await assert.rejects(resumed.execute(), (error) => error instanceof Pending && aliases.every((alias) => error.message.includes(alias)));
+    const attempts = readJson(join(directory, 'state.json')).attempts;
+    assert.equal(attempts[1].jobs, 1);
+    assert.equal(attempts[1].stages.total.status, 'pending');
+    assert.equal(attempts[1].stages['validate:candidates'], undefined);
+});
+
 test('workspace lock prevents concurrent releases and can be released', (t) => {
     const { root } = fixture(t);
     const path = join(root, 'lock');
@@ -358,7 +446,7 @@ test('core → module → tenant run resumes across both PRs without repeating d
                 mkdirSync(out, { recursive: true });
                 writeFileSync(join(out, `${manifest.name.replace('@', '').replace('/', '-')}-${manifest.version}.tgz`), 'fixture');
             }
-            if (args[0] === 'view') return result(JSON.stringify(args[1].slice(args[1].lastIndexOf('@') + 1)));
+            if (args[0] === 'view') return result({ version: args[1].slice(args[1].lastIndexOf('@') + 1), 'dist.tarball': 'https://registry.npmjs.org/fixture.tgz' });
             return result();
         }
         assert.equal(program, 'gh');
@@ -394,7 +482,7 @@ test('core → module → tenant run resumes across both PRs without repeating d
         if (args[0] === 'pr' && args[1] === 'view') return result(prs.get(repo));
         assert.fail(`Unexpected tool call: ${program} ${args.join(' ')}`);
     };
-    const dependencies = { run, log: () => {}, sleep: async () => assert.fail('No waiting expected') };
+    const dependencies = { run, fetch: async () => ({ status: 206, ok: true }), log: () => {}, sleep: async () => assert.fail('No waiting expected') };
     const coordinator = () => {
         const instance = new Coordinator(data.config, options, directory, dependencies);
         // This test fakes pnpm installation; installed-package validation has a separate filesystem regression test.
