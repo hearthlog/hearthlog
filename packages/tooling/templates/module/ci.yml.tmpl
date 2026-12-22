@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -18,14 +20,54 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
-      - run: pnpm install
-      # Generates a site that enables this module against the platform range, installs and builds it, then runs the
-      # module's unit tests against that site's generated files.
-      - run: pnpm test
+      - name: Find a validated release tree
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/release-artifact.mjs ci.yml
+      - name: Restore the matching PR artifact
+        if: steps.candidate.outputs.artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.candidate.outputs.run }}
+          artifact-ids: ${{ steps.candidate.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - name: Test the packed module in an isolated site
+        if: ${{ !steps.candidate.outputs.artifact }}
+        run: |
+          if test -f pnpm-lock.yaml; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm install --no-frozen-lockfile
+          fi
+          mkdir -p "$RUNNER_TEMP/candidate"
+          pnpm pack --pack-destination "$RUNNER_TEMP/candidate"
+          mv "$RUNNER_TEMP/candidate/"*.tgz "$RUNNER_TEMP/candidate/module.tgz"
+          node -e "console.log(JSON.stringify({[require('./package.json').name]: 'file:' + process.env.RUNNER_TEMP + '/candidate/module.tgz'}))" > "$RUNNER_TEMP/overrides.json"
+          pnpm test --overrides "$RUNNER_TEMP/overrides.json"
+      - name: Verify the packed identity and seal the archive
+        id: seal
+        run: |
+          file="$RUNNER_TEMP/candidate/module.tgz"
+          tar -xOzf "$file" package/package.json | jq -e --slurpfile src package.json '.name == $src[0].name and .version == $src[0].version'
+          tar -xOzf "$file" package/hearthlog.module.json | jq -e --slurpfile src hearthlog.module.json '. == $src[0]'
+          echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release/coordinated-')
+        id: upload
+        with:
+          name: ${{ steps.candidate.outputs.key }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/module.tgz
+          if-no-files-found: error
+          retention-days: 30
 
   secrets:
     name: Secret scan

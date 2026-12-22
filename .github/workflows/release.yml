@@ -16,6 +16,10 @@ on:
         description: Optional coordinator identifier (leave empty for a manual release)
         required: false
         type: string
+      candidate:
+        description: Optional validated candidate reference from the coordinator
+        required: false
+        type: string
       expected_sha:
         description: Optional source commit validated by the coordinator
         required: false
@@ -34,10 +38,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # the release commit and tag
+      actions: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      digest: ${{ steps.candidate.outputs.digest || steps.pack.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      commit: ${{ steps.commit.outputs.commit }}
     env:
       VERSION: ${{ inputs.version }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      CANDIDATE: ${{ inputs.candidate }}
       EXPECTED_SHA: ${{ inputs.expected_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,11 +60,27 @@ jobs:
             exit 1
           fi
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        if: inputs.candidate == ''
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          package-manager-cache: false
+      - name: Check candidate run, commit, version and artifact identity
+        if: inputs.candidate != ''
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/candidate-actions.mjs promote
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.candidate != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.candidate.outputs.run }}
+          artifact-ids: ${{ steps.candidate.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/packages
+      - if: inputs.candidate == ''
+        run: pnpm install --frozen-lockfile
       - name: Set the version
         id: tag
         run: |
@@ -62,23 +88,42 @@ jobs:
             echo "::error::v$VERSION is already tagged"
             exit 1
           fi
-          pnpm release:version "$VERSION"
+          node scripts/release-version.ts "$VERSION"
           if git diff --quiet; then
             echo "::error::The packages are already at $VERSION"
             exit 1
           fi
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
-      - run: pnpm check:packages
-      - run: pnpm -C dev check:ts
-      - run: pnpm -C dev test:unit --run
-      - run: pnpm -C dev ledger:test
+      - if: inputs.candidate != ''
+        run: node scripts/release/candidate-actions.mjs verify
+      - name: Pack and inspect the release
+        if: inputs.candidate == ''
+        id: pack
+        env:
+          HEARTHLOG_PACK_DIR: ${{ runner.temp }}/packages
+        run: pnpm check:packages
+      - name: Check a standalone release
+        if: inputs.candidate == ''
+        run: |
+          pnpm -C dev check:ts
+          pnpm -C dev test:unit --run
+          pnpm -C dev ledger:test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: core-packages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packages/*.tgz
+          if-no-files-found: error
+          retention-days: 30
       - name: Commit and tag
+        id: commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add packages/*/package.json
           git commit --message "chore: release v$VERSION"
           git tag --annotate "v$VERSION" --message "v$VERSION"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           git push --atomic origin HEAD:main "v$VERSION"
 
   publish:
@@ -92,20 +137,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.tag }}
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+          persist-credentials: false
+      - name: Verify the release commit
+        env:
+          EXPECTED: ${{ needs.version.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.version.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/packages
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: pnpm
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
       # npm's trusted publishing (OIDC) needs npm 11.5.1 or later; no token is stored anywhere.
       - run: npm install --global npm@11
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm release:version --check "$TAG"
+      - run: node scripts/release-version.ts --check "$TAG"
         env:
           TAG: ${{ needs.version.outputs.tag }}
       # Publishes every package whose version is not on the registry yet, with provenance.
-      - run: pnpm publish:packages
+      - run: node scripts/publish-packages.ts
+        env:
+          HEARTHLOG_PACK_DIR: ${{ runner.temp }}/packages
+          HEARTHLOG_PACK_DIGEST: ${{ needs.version.outputs.digest }}
 
   release:
     needs: [version, publish]

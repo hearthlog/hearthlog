@@ -216,12 +216,18 @@ how to contribute.
 All packages share one version. To release, run the **Release** workflow from the Actions tab on
 `main` and enter the version. It sets that version on every package, runs the release checks, and
 commits and tags `v<version>`. After approval in the protected `npm` environment, it publishes
-through npm's trusted publishing, with provenance, and creates the GitHub release. Nothing runs
+the exact checked tarballs through npm's trusted publishing with provenance and creates the GitHub release. Nothing runs
 locally.
 
 For a coordinated core → modules → site upgrade, use the optional
 [workspace release coordinator](docs/releases.md). It validates the full site before core publication,
 opens downstream dependency PRs, and resumes across publishing and deployment steps.
+Core releases distribute checks across Actions runners and start private module and site
+validation locally as soon as the inspected tarballs are ready. Release promotes the same
+tarballs after both sides pass. Use `--local` to start with local candidate validation.
+Coordinated module tags and site deployments can reuse the successful PR build when the
+source tree and toolchain match. See the release guide for validation rules and timing data.
+Use `--jobs 1` for serial coordination.
 
 ## Security
 

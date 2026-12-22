@@ -1,9 +1,13 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, readdirSync, cpSync, openSync, closeSync, realpathSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { availableParallelism, hostname, loadavg } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { defaultConcurrency, mapWithConcurrency } from '../../packages/tooling/src/deploy/async-utils.ts';
+import { bundleDigest, packageFile, sha256, verifyBundle } from './bundle.mjs';
+import { moduleDigest } from './candidate.mjs';
+import { distributedEnabled, publicModule, validateDistributed } from './distributed.mjs';
 import { digest, makePlan, moveSetting, platformPackages, printPlan, readJson, satisfies } from './model.mjs';
 
 export function writeJson(path, value) {
@@ -13,9 +17,9 @@ export function writeJson(path, value) {
     renameSync(temporary, path);
 }
 
-export async function command(program, args, cwd, { capture = false, allowFailure = false } = {}) {
+export async function command(program, args, cwd, { capture = false, allowFailure = false, env = {} } = {}) {
     return new Promise((resolveCommand, reject) => {
-        const child = spawn(program, args, { cwd, env: { ...process.env, CI: 'true', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' },
+        const child = spawn(program, args, { cwd, env: { ...process.env, ...env, CI: 'true', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' },
             stdio: ['ignore', capture ? 'pipe' : 'inherit', 'pipe'] });
         let stdout = '', stderr = '';
         child.stdout?.on('data', (data) => { stdout += data; });
@@ -61,15 +65,45 @@ function installedManifest(site, name) {
 
 export class Pending extends Error {}
 
+// A rejection must not release the workspace lock while other tasks are still
+// writing state or pushing tags. Let in-flight tasks settle. Pending PRs should
+// not prevent the remaining independent PRs from opening in manual mode.
+async function batch(items, jobs, task) {
+    const pending = [], errors = [];
+    const results = await mapWithConcurrency(items, jobs, async (item) => {
+        if (errors.length) return;
+        try { return await task(item); }
+        catch (error) { (error instanceof Pending ? pending : errors).push(error); }
+    });
+    const failures = [...errors, ...pending];
+    if (failures.length === 1) throw failures[0];
+    if (failures.length) {
+        const Failure = errors.length ? Error : Pending;
+        throw new Failure(failures.map((error) => error.message).join('\n'));
+    }
+    return results;
+}
+
 export class Coordinator {
     constructor(config, options, directory, dependencies = {}) {
         this.config = config;
         this.options = options;
         this.directory = directory;
+        this.jobs = options.jobs;
+        // The five-minute average avoids reacting to a short burst during checkout.
+        const cpus = availableParallelism();
+        const busy = (dependencies.load ?? loadavg()[1]) > 2 * cpus;
+        this.localJobs = Math.min(this.jobs, defaultConcurrency(), busy ? 2 : Infinity);
+        // Each Vite/Vitest invocation otherwise sizes its own pool for the entire machine.
+        const threads = busy ? '1' : String(Math.max(1, Math.floor(cpus / this.localJobs)));
+        this.buildEnv = { VITEST_MAX_WORKERS: process.env.VITEST_MAX_WORKERS ?? threads,
+            RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS ?? threads };
+        this.fetch = dependencies.fetch ?? fetch;
         this.run = dependencies.run ?? command;
         this.sleep = dependencies.sleep ?? delay;
         this.log = dependencies.log ?? console.log;
         this.now = dependencies.now ?? (() => Date.now());
+        this.cache = join(dirname(directory), '.validation-v2');
         this.file = join(directory, 'state.json');
         this.state = existsSync(this.file) ? readJson(this.file) : { schema: 1, id: randomUUID().replaceAll('-', '').slice(0, 16), request: this.request(), steps: {}, repositories: {}, actions: {} };
         if (this.state.schema !== 1) throw new Error('Unsupported release state schema');
@@ -84,13 +118,29 @@ export class Coordinator {
     }
 
     save() { writeJson(this.file, this.state); }
-    async shell(program, args, cwd, options) { return this.run(program, args, cwd, options); }
+    async shell(program, args, cwd, options) {
+        return this.run(program, args, cwd, program === 'pnpm' ? { env: this.buildEnv, ...options } : options);
+    }
     async output(program, args, cwd) { return (await this.shell(program, args, cwd, { capture: true })).stdout; }
     async gh(args) { return JSON.parse(await this.output('gh', args, this.directory)); }
+    async timed(key, action) {
+        const start = this.now();
+        let status = 'success';
+        try { return await action(); }
+        catch (error) {
+            status = error instanceof Pending ? 'pending' : 'failed';
+            throw error;
+        } finally {
+            const durationMs = this.now() - start;
+            if (this.attempt) this.attempt.stages[key] = { startMs: start - this.attempt.startedAtMs, durationMs, status };
+            this.log(`[${key}] ${status} in ${(durationMs / 1000).toFixed(1)}s`);
+        }
+    }
+
     async step(key, action) {
         if (Object.hasOwn(this.state.steps, key)) return this.state.steps[key];
         this.log(`\n${key}`);
-        const result = await action();
+        const result = await this.timed(key, action);
         this.state.steps[key] = result === undefined ? true : result;
         this.save();
         return result;
@@ -111,31 +161,46 @@ export class Coordinator {
 
     async execute() {
         mkdirSync(this.directory, { recursive: true });
+        this.attempt = { startedAtMs: this.now(), jobs: this.jobs, localJobs: this.localJobs, stages: {} };
+        (this.state.attempts ??= []).push(this.attempt);
         this.save();
+        this.log(`Parallelism: ${this.jobs} tasks, up to ${this.localJobs} local builds`);
+        try { await this.timed('total', () => this.release()); }
+        finally { this.save(); }
+    }
+
+    async release() {
         await this.shell('gh', ['auth', 'status'], this.directory, { capture: true });
-        const paths = { core: await this.clone('core', this.config.core), tenant: await this.clone('tenant', this.config.tenants[this.options.tenant]), modules: {} };
-        for (const [alias, entry] of Object.entries(this.config.modules)) paths.modules[alias] = await this.clone(`module-${alias}`, entry);
+        const entries = [['core', this.config.core], ['tenant', this.config.tenants[this.options.tenant]],
+            ...Object.entries(this.config.modules).map(([alias, entry]) => [`module-${alias}`, entry])];
+        const [core, tenantPath, ...modules] = await this.timed('checkout', () =>
+            batch(entries, this.jobs, ([key, entry]) => this.clone(key, entry)));
+        const paths = { core, tenant: tenantPath, modules: Object.fromEntries(Object.keys(this.config.modules).map((alias, i) => [alias, modules[i]])) };
         const plan = await this.step('plan', async () => makePlan(this.config, this.options, paths));
         printPlan(plan, this.log);
-        if (this.options.kind === 'tenant') {
-            await this.requirePublished(plan);
-        } else {
+        const platform = plan.platformNames.map((name) => ({ name, version: plan.core }));
+        if (this.options.kind !== 'tenant') {
             await this.step('validate:candidates', () => this.validateCandidates(plan, paths));
-            if (plan.publishCore) await this.publishCore(plan, paths.core);
-            else await this.waitPackages(plan.platformNames.map((name) => ({ name, version: plan.core })));
-            for (const item of plan.modules.filter((item) => item.changed)) await this.publishModule(item, plan);
+            if (plan.publishCore) await this.timed('core:publish', () => this.publishCore(plan, paths.core));
+            await this.timed('registry:core', () => this.waitPackages(platform));
+            const changed = plan.modules.filter((item) => item.changed);
+            await this.timed('modules:publish', () => batch(changed, this.jobs, (item) =>
+                this.timed(`module-${item.alias}:publish`, () => this.publishModule(item))));
         }
-        await this.requirePublished(plan);
+        await this.timed('registry:tenant', () => this.waitPackages([
+            ...(this.options.kind === 'tenant' ? platform : []),
+            ...plan.modules.map((item) => ({ name: item.name, version: item.version, registry: item.manifest.publishConfig?.registry })),
+        ]));
         const tenant = await this.step('tenant:prepare', () => this.prepareTenant(plan, paths.tenant));
         if (!tenant) {
             this.log('Tenant already has these versions and contracts; no deployment needed.');
             return;
         }
-        const merged = await this.pullRequest('tenant', this.config.tenants[plan.tenant], paths.tenant, tenant);
+        const merged = await this.timed('tenant:merge', () => this.pullRequest('tenant', this.config.tenants[plan.tenant], paths.tenant, tenant));
         const workflow = await this.findRun('tenant:deploy', this.config.tenants[plan.tenant].repo, {
             workflow: 'deploy.yml', event: 'push', sha: merged.sha,
         });
-        await this.waitRun('tenant:deploy', this.config.tenants[plan.tenant].repo, workflow);
+        await this.timed('tenant:deploy', () => this.waitRun('tenant:deploy', this.config.tenants[plan.tenant].repo, workflow));
         await this.step('tenant:receipt', async () => {
             const destination = join(this.directory, 'receipt');
             rmSync(destination, { recursive: true, force: true });
@@ -198,12 +263,17 @@ export class Coordinator {
         }
     }
 
-    async validateSite(path, plan) {
+    async validateSite(path, plan, buildInPr = false) {
         this.validateInstalled(path, plan);
         const hearthlog = async (...args) => this.shell('pnpm', ['exec', 'hearthlog', ...args], path);
         await hearthlog('build');
         await hearthlog('lock');
         await this.checkSiteTypes(path);
+        if (buildInPr) {
+            await hearthlog('lock', '--check');
+            this.log('The final registry build and plan must pass on the tenant PR before merge.');
+            return;
+        }
         if (plan.modules.some((item) => item.contract.publicWorker?.name === 'gallery')) await hearthlog('gallery-public:build', '--site', plan.site);
         await this.shell('pnpm', ['exec', 'vite', 'build'], path);
         await hearthlog('lock', '--check');
@@ -263,67 +333,157 @@ export class Coordinator {
         }
     }
 
+    // The coordinator owns these isolated snapshots. Include the immutable source tree,
+    // the candidate edits and the resolved dependencies, never just a version number.
+    async validationKey(repo, path, inputs) {
+        const snapshot = this.state.repositories[repo];
+        const lock = join(path, 'pnpm-lock.yaml');
+        if (!snapshot || !existsSync(lock)) return;
+        const tree = await this.output('git', ['rev-parse', snapshot.sha + '^{tree}'], snapshot.path);
+        const pnpm = await this.output('pnpm', ['--version'], path);
+        if (!/^[a-f0-9]{40}$/.test(tree) || !pnpm) return;
+        const rules = ['coordinator.mjs', 'model.mjs', 'bundle.mjs'].map((file) => sha256(readFileSync(new URL(file, import.meta.url))));
+        return sha256(JSON.stringify([snapshot.repo, tree, inputs, sha256(readFileSync(lock)),
+            rules, process.version, process.platform, process.arch, pnpm]));
+    }
+
+    async validateCore(plan, core) {
+        const packages = platformPackages(core);
+        const manifests = packages.map(({ manifest }) => ({ ...manifest, version: plan.core }));
+        const key = await this.validationKey('core', core, manifests);
+        const root = key ? join(this.cache, 'core', key) : join(this.directory, 'candidate-core');
+        const proof = join(root, 'proof.json');
+        const out = join(root, 'packages');
+        const overrides = Object.fromEntries(manifests.map((manifest) => [manifest.name, 'file:' + join(out, packageFile(manifest))]));
+        if (key && existsSync(proof)) {
+            try {
+                const saved = readJson(proof);
+                if (saved.key === key) {
+                    verifyBundle(out, manifests, saved.digest);
+                    this.log('Reusing checked core packages ' + saved.digest);
+                    return overrides;
+                }
+            } catch {
+                this.log('Incomplete or changed core bundle. Repeating validation.');
+            }
+        }
+        rmSync(root, { recursive: true, force: true });
+        await this.shell('pnpm', ['install', '--frozen-lockfile'], core);
+        for (const [i, item] of packages.entries()) writeJson(join(item.directory, 'package.json'), manifests[i]);
+        const checks = [['check:scripts'], ['test:scripts'], ['check:packages'], ['-C', 'dev', 'check:ts']];
+        await batch(checks, this.localJobs, (args) => this.shell('pnpm', args, core,
+            args[0] === 'check:packages' ? { env: { ...this.buildEnv, HEARTHLOG_PACK_DIR: out } } : undefined));
+        // These share generated files with check:ts. Keep timing-sensitive tests clear of other builds.
+        await this.shell('pnpm', ['-C', 'dev', 'test:unit', '--run'], core);
+        await this.shell('pnpm', ['-C', 'dev', 'ledger:test'], core);
+        // Older checkouts inspect packages without exporting their tarballs.
+        if (!existsSync(out)) await batch(packages, this.localJobs, (item) => this.pack(item.directory, out));
+        const digest = bundleDigest(out, manifests);
+        if (key) writeJson(proof, { key, digest });
+        return overrides;
+    }
+
+    async validateModule(item, coreOverrides) {
+        const validation = join(this.directory, 'validation', `module-${item.alias}`);
+        this.copy(item.directory, validation);
+        this.overrides(validation, coreOverrides);
+        await this.shell('pnpm', ['install', '--no-frozen-lockfile', '--strict-peer-dependencies=false'], validation);
+        const overridesFile = join(this.directory, `overrides-${item.alias}.json`);
+        writeJson(overridesFile, coreOverrides);
+        const key = await this.validationKey('module-' + item.alias, validation,
+            [item.manifest, item.contract, coreOverrides, sha256(readFileSync(join(validation, 'pnpm-workspace.yaml')))]);
+        const env = key ? { ...this.buildEnv, HEARTHLOG_VALIDATION_CACHE: join(this.cache, 'modules'), HEARTHLOG_MODULE_KEY: key } : this.buildEnv;
+        await this.shell('pnpm', ['exec', 'hearthlog', 'check-module', '.', '--overrides', overridesFile], validation, { env });
+    }
+
     async validateCandidates(plan, paths) {
+        if (plan.publishCore && distributedEnabled(this, paths.core)) {
+            const entries = (await batch(plan.modules, this.jobs, (item) => publicModule(this, item))).filter(Boolean);
+            this.log(`Actions will validate core and ${entries.length} public modules. The remaining modules and site run locally.`);
+            return validateDistributed(this, plan, paths, entries);
+        }
+        const coreOverrides = plan.publishCore
+            ? await this.timed('validate:core', () => this.validateCore(plan, paths.core))
+            : Object.fromEntries(plan.platformNames.map((name) => [name, plan.core]));
+        await this.validateSites(plan, paths, coreOverrides);
+    }
+
+    async validateSites(plan, paths, coreOverrides, remote = []) {
         const tarballs = join(this.directory, 'tarballs');
-        const coreOverrides = Object.fromEntries(plan.platformNames.map((name) => [name, plan.core]));
-        if (plan.publishCore) {
-            await this.shell('pnpm', ['install', '--frozen-lockfile'], paths.core);
-            // Candidate versions exist only in the isolated checkout. The Release workflow owns the real bump/tag.
-            for (const item of platformPackages(paths.core)) writeJson(join(item.directory, 'package.json'), { ...item.manifest, version: plan.core });
-            for (const args of [['check:scripts'], ['test:scripts'], ['check:packages'], ['-C', 'dev', 'check:ts'], ['-C', 'dev', 'test:unit', '--run'], ['-C', 'dev', 'ledger:test']]) {
-                await this.shell('pnpm', args, paths.core);
+        const changed = plan.modules.filter((item) => item.changed);
+        const packed = await this.timed('pack', () => batch(changed, this.localJobs, async (item) => {
+            writeJson(join(item.directory, 'package.json'), item.manifest);
+            writeJson(join(item.directory, 'hearthlog.module.json'), item.contract);
+            return this.pack(item.directory, tarballs);
+        }));
+        const moduleOverrides = Object.fromEntries(packed);
+        const modules = plan.publishCore ? plan.modules.filter((item) => !remote.some((entry) =>
+            entry.repo === item.repo && entry.sha === this.state.repositories['module-' + item.alias].sha
+            && entry.digest === moduleDigest(item))) : changed;
+        const checks = modules.map((item) => () => this.timed(`validate:module-${item.alias}`, async () => {
+            await this.validateModule(item, coreOverrides);
+        }));
+        checks.unshift(() => this.timed('validate:tenant', async () => {
+            const site = join(this.directory, 'validation', 'tenant');
+            this.copy(paths.tenant, site);
+            this.migrateTenant(site, plan);
+            this.setTenantVersions(site, plan, moduleOverrides);
+            this.overrides(site, { ...coreOverrides, ...moduleOverrides });
+            await this.shell('pnpm', ['install', '--no-frozen-lockfile', '--strict-peer-dependencies=false'], site);
+            const packages = Object.entries({ ...coreOverrides, ...moduleOverrides }).map(([name, value]) =>
+                [name, value.startsWith('file:') ? sha256(readFileSync(value.slice(5))) : value]);
+            const key = await this.validationKey('tenant', site, [plan, packages]);
+            const proof = key && join(this.cache, 'tenant', key);
+            if (proof && existsSync(proof) && readFileSync(proof, 'utf8') === key) {
+                this.log('Reusing the successful candidate site validation for ' + plan.tenant);
+                return;
             }
-            for (const item of platformPackages(paths.core)) Object.assign(coreOverrides, Object.fromEntries([await this.pack(item.directory, tarballs)]));
-        }
-        const moduleOverrides = {};
-        for (const item of plan.modules) {
-            if (item.changed) {
-                writeJson(join(item.directory, 'package.json'), item.manifest);
-                writeJson(join(item.directory, 'hearthlog.module.json'), item.contract);
-                Object.assign(moduleOverrides, Object.fromEntries([await this.pack(item.directory, tarballs)]));
+            await this.validateSite(site, plan);
+            if (proof) {
+                mkdirSync(dirname(proof), { recursive: true });
+                writeFileSync(proof, key, { mode: 0o600 });
             }
-            if (!plan.publishCore && !item.changed) continue;
-            const validation = join(this.directory, 'validation', `module-${item.alias}`);
-            this.copy(item.directory, validation);
-            this.overrides(validation, coreOverrides);
-            await this.shell('pnpm', ['install', '--no-frozen-lockfile', '--strict-peer-dependencies=false'], validation);
-            const overridesFile = join(this.directory, `overrides-${item.alias}.json`);
-            writeJson(overridesFile, coreOverrides);
-            await this.shell('pnpm', ['exec', 'hearthlog', 'check-module', '.', '--overrides', overridesFile], validation);
+        }));
+        await batch(checks, this.localJobs, (check) => check());
+    }
+
+    async packageReady(item) {
+        const registry = item.registry ?? 'https://registry.npmjs.org';
+        const spec = `${item.name}@${item.version}`;
+        const result = await this.shell('pnpm', ['view', spec, 'version', 'dist.tarball', '--json', '--registry', registry],
+            this.directory, { capture: true, allowFailure: true });
+        if (result.code !== 0) {
+            const failure = result.stdout + result.stderr;
+            if (!/\b(?:401|403)\b|E401|E403|FETCH_401|FETCH_403|unauthorized|forbidden|authentication/i.test(failure)
+                && /E404|ERR_PNPM_FETCH_404|No match found|No matching version|not found/i.test(failure)) return false;
+            throw new Error(`Registry check failed for ${spec}: ${result.stderr || result.stdout}`);
         }
-        const site = join(this.directory, 'validation', 'tenant');
-        this.copy(paths.tenant, site);
-        this.migrateTenant(site, plan);
-        this.setTenantVersions(site, plan, moduleOverrides);
-        this.overrides(site, { ...coreOverrides, ...moduleOverrides });
-        await this.shell('pnpm', ['install', '--no-frozen-lockfile', '--strict-peer-dependencies=false'], site);
-        await this.validateSite(site, plan);
+        const metadata = JSON.parse(result.stdout);
+        if (metadata.version !== item.version) return false;
+        // npm metadata can precede tarball propagation. Probe only public npm,
+        // never forwarding credentials or following arbitrary registry URLs.
+        if (new URL(registry).origin !== 'https://registry.npmjs.org') return true;
+        const url = new URL(metadata['dist.tarball']);
+        if (url.origin !== 'https://registry.npmjs.org') throw new Error(`Unexpected npm tarball host for ${spec}`);
+        const response = await this.fetch(url, { headers: { Range: 'bytes=0-0' }, redirect: 'error', signal: AbortSignal.timeout(15000) });
+        await response.body?.cancel();
+        if (response.status === 404) return false;
+        if (!response.ok) throw new Error(`Tarball check failed for ${spec}: HTTP ${response.status}`);
+        return true;
     }
 
     async waitPackages(packages) {
         const deadline = this.now() + 10 * 60_000;
-        for (const item of packages) {
-            while (true) {
-                const registry = item.registry ?? 'https://registry.npmjs.org';
-                const result = await this.shell('pnpm', ['view', `${item.name}@${item.version}`, 'version', '--json', '--registry', registry], this.directory, { capture: true, allowFailure: true });
-                if (result.code === 0 && JSON.parse(result.stdout) === item.version) break;
-                const failure = result.stdout + result.stderr;
-                if (result.code !== 0 && (/\b(?:401|403)\b|E401|E403|FETCH_401|FETCH_403|unauthorized|forbidden|authentication/i.test(failure)
-                    || !/E404|ERR_PNPM_FETCH_404|No match found|No matching version|not found/i.test(failure))) {
-                    throw new Error(`Registry check failed for ${item.name}@${item.version}: ${result.stderr || result.stdout}`);
-                }
-                if (this.now() > deadline) throw new Error(`Package not available: ${item.name}@${item.version}. Resume after publication succeeds.`);
-                this.log(`Waiting for ${item.name}@${item.version} in ${registry}`);
-                await this.sleep(15_000);
-            }
+        let remaining = packages;
+        while (remaining.length) {
+            const ready = await batch(remaining, this.jobs, (item) => this.packageReady(item));
+            remaining = remaining.filter((_, i) => !ready[i]);
+            if (!remaining.length) return;
+            const missing = remaining.map((item) => `${item.name}@${item.version}`).join(', ');
+            if (this.now() >= deadline) throw new Error(`Package not available: ${missing}. Resume after publication succeeds.`);
+            this.log(`Waiting for ${missing}`);
+            await this.sleep(5_000);
         }
-    }
-
-    async requirePublished(plan) {
-        await this.waitPackages([
-            ...plan.platformNames.map((name) => ({ name, version: plan.core })),
-            ...plan.modules.map((item) => ({ name: item.name, version: item.version, registry: item.manifest.publishConfig?.registry })),
-        ]);
     }
 
     async findRun(key, repo, selector) {
@@ -342,7 +502,7 @@ export class Coordinator {
                 return matches[0];
             }
             if (this.now() > deadline) throw new Error(`No workflow run found for ${key}; inspect Actions. This command will not blindly redispatch.`);
-            await this.sleep(10_000);
+            await this.sleep(5_000);
         }
     }
 
@@ -366,7 +526,7 @@ export class Coordinator {
             if (current.status !== previous) this.log(`${key}: ${current.status} ${current.url} (approve protected environments in GitHub when requested)`);
             previous = current.status;
             if (this.now() > deadline) throw new Pending(`Still waiting for ${current.url}. Run the same command to resume.`);
-            await this.sleep(15_000);
+            await this.sleep(5_000);
         }
     }
 
@@ -380,12 +540,13 @@ export class Coordinator {
             // Persist intent BEFORE dispatch; an uncertain network response must never create a second release.
             this.state.actions[key] = { intent: true };
             this.save();
+            const proof = this.state.steps['validate:candidates']?.candidate;
             await this.shell('gh', ['workflow', 'run', 'release.yml', '--repo', repo, '--ref', this.config.core.branch ?? 'main',
-                '-f', `version=${plan.core}`, '-f', `release_id=${this.id}`, '-f', `expected_sha=${this.state.repositories.core.sha}`], path);
+                '-f', `version=${plan.core}`, '-f', `release_id=${this.id}`, '-f', `expected_sha=${this.state.repositories.core.sha}`,
+                ...(proof ? ['-f', 'candidate=' + JSON.stringify(proof)] : [])], path);
         }
         const run = await this.findRun(key, repo, { workflow: 'release.yml', event: 'workflow_dispatch', title: `Release v${plan.core} (${this.id})` });
         await this.waitRun(key, repo, run);
-        await this.waitPackages(plan.platformNames.map((name) => ({ name, version: plan.core })));
     }
 
     async commit(path, title, files) {
@@ -411,7 +572,7 @@ export class Coordinator {
             if (existing.length > 1) throw new Error(`Multiple release PRs in ${entry.repo}`);
             if (existing.length) return existing[0];
             const body = join(this.directory, `${key}-pr.md`);
-            writeFileSync(body, `${commit.title}\n\nUpdates the selected dependencies and release contracts together.\n\nValidation: candidate module builds/unit tests and the composed tenant checks, production build, deployment plan, and artifact verification passed locally.\n\nCoordinator: ${this.id}. Source commit: ${commit.sha}.\n`);
+            writeFileSync(body, `${commit.title}\n\nUpdates the selected dependencies and release contracts together.\n\nThe coordinator validated the candidate before opening this PR. The repository checks cover the final locked dependencies.\n\nCoordinator: ${this.id}. Source commit: ${commit.sha}.\n`);
             const url = await this.output('gh', ['pr', 'create', '--repo', entry.repo, '--base', entry.branch ?? 'main', '--head', branch,
                 '--title', commit.title, '--body-file', body], path);
             return { url };
@@ -419,6 +580,9 @@ export class Coordinator {
         let current = await this.gh(['pr', 'view', pr.url, '--repo', entry.repo, '--json', 'state,headRefOid,mergeCommit,url']);
         if (current.headRefOid !== commit.sha) throw new Error(`Release PR changed since validation: ${pr.url}. Start a new release after reviewing it.`);
         if (current.state === 'CLOSED') throw new Error(`Release PR was closed: ${pr.url}`);
+        if (commit.buildInPr && (this.options.merge || current.state === 'MERGED')) {
+            await this.timed('tenant:pr-build', () => this.requireTenantBuild(entry.repo, commit.sha));
+        }
         if (current.state !== 'MERGED' && this.options.merge) {
             // Checks must exist and pass; --match-head-commit prevents a concurrent edit from being merged.
             await this.waitChecks(pr.url, entry.repo, path);
@@ -447,11 +611,11 @@ export class Coordinator {
             if (checks.length && checks.every((check) => ['pass', 'skipping'].includes(check.bucket)) && checks.some((check) => check.bucket === 'pass')) return;
             if (this.now() > deadline) throw new Pending(`Waiting for passing checks on ${url}; rerun to resume.`);
             this.log(`Waiting for PR checks: ${url}`);
-            await this.sleep(15_000);
+            await this.sleep(5_000);
         }
     }
 
-    async publishModule(item, plan) {
+    async publishModule(item) {
         const path = item.directory;
         const commit = await this.step(`module-${item.alias}:prepare`, async () => {
             writeJson(join(path, 'package.json'), item.manifest);
@@ -481,17 +645,42 @@ export class Coordinator {
         });
         const run = await this.findRun(`module-${item.alias}:publish`, item.repo, { workflow: 'release.yml', event: 'push', sha: merged.sha, tag });
         await this.waitRun(`module-${item.alias}:publish`, item.repo, run);
-        await this.waitPackages([{ name: item.name, version: item.version, registry: item.manifest.publishConfig?.registry }]);
+    }
+
+    async requireTenantBuild(repo, sha) {
+        const key = 'tenant:pr-build';
+        const run = await this.findRun(key, repo, { workflow: 'deploy.yml', event: 'pull_request', sha });
+        await this.waitRun(key, repo, run);
+        const url = `repos/${repo}/actions/runs/${run.databaseId}`;
+        const details = await this.gh(['api', url]);
+        const { artifacts } = await this.gh(['api', url + '/artifacts']);
+        const builds = artifacts.filter((item) => item.expired === false && item.workflow_run?.id === run.databaseId
+            && item.workflow_run.head_sha === sha && /^sha256:[a-f0-9]{64}$/.test(item.digest)
+            && /^verified-[a-f0-9]{64}-[1-9]\d*$/.test(item.name) && item.name.endsWith('-' + details.run_attempt));
+        if (details.id !== run.databaseId || details.event !== 'pull_request' || details.path !== '.github/workflows/deploy.yml'
+            || details.repository?.full_name !== repo || details.head_repository?.full_name !== repo
+            || details.head_sha !== sha || details.head_branch !== this.branch || details.status !== 'completed'
+            || details.conclusion !== 'success' || builds.length !== 1) {
+            throw new Error('The exact tenant PR build must succeed and produce a sealed site before merge');
+        }
     }
 
     async prepareTenant(plan, path) {
         this.migrateTenant(path, plan);
         this.setTenantVersions(path, plan);
         await this.shell('pnpm', ['install', '--no-frozen-lockfile', '--strict-peer-dependencies=false'], path);
-        await this.validateSite(path, plan);
+        const workflow = join(path, '.github/workflows/deploy.yml');
+        const deploy = existsSync(workflow) ? readFileSync(workflow, 'utf8') : '';
+        const buildInPr = Boolean(this.options.merge && this.state.steps['validate:candidates']?.candidate
+            && existsSync(join(path, '.github/release-artifact.mjs'))
+            && ['pull_request:', 'pnpm exec vite build', 'hearthlog lock --check', 'hearthlog plan --site',
+                'hearthlog artifact verify', 'steps.candidate.outputs.key', 'actions/upload-artifact@']
+                .every((check) => deploy.includes(check)));
+        await this.validateSite(path, plan, buildInPr);
         const extra = (await this.output('git', ['status', '--porcelain', '--', 'pnpm-workspace.yaml', 'patches/sqlocal@0.18.0.patch'], path))
             ? ['pnpm-workspace.yaml', 'patches/sqlocal@0.18.0.patch']
             : [];
-        return this.commit(path, `chore(release): update ${plan.tenant} dependencies`, [...new Set(['package.json', 'pnpm-lock.yaml', `tenants/${plan.site}/modules.lock.json`, ...extra, ...(plan.migrations ?? []).map((migration) => migration.file)])]);
+        const commit = await this.commit(path, `chore(release): update ${plan.tenant} dependencies`, [...new Set(['package.json', 'pnpm-lock.yaml', `tenants/${plan.site}/modules.lock.json`, ...extra, ...(plan.migrations ?? []).map((migration) => migration.file)])]);
+        return commit && buildInPr ? { ...commit, buildInPr } : commit;
     }
 }

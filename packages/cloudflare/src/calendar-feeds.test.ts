@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { feedTokenKey, hashFeedToken, parseFeedPointer } from '@hearthlog/contracts/calendar/feed-contract';
 import {
     buildCheckpointEvents,
@@ -146,6 +146,10 @@ async function renderWith(fetcher: { fetch: (request: Request) => Promise<Respon
 }
 
 describe('rendering a feed from a snapshot', () => {
+    // Both calendars include the generation time in DTSTAMP, even across a second boundary.
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(today) }); });
+    afterEach(() => { vi.useRealTimers(); });
+
     it('folds the snapshot plus the events after it into the same calendar as the whole log', async () => {
         const history = calendarHistory();
         const full = await snapshotLedger(history, null);
