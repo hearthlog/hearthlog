@@ -517,3 +517,61 @@ test('core → module → tenant run resumes across both PRs without repeating d
     assert.equal(state.steps['tenant:receipt'].receipt.siteId, 'home');
     assert.equal(readJson(join(data.paths.modules.photos, 'package.json')).version, '1.0.0', 'source checkouts must stay untouched');
 });
+
+test('core checks export one exact bundle and cache only a complete success', async (t) => {
+    let fail = true, pnpm = '10.32.1', packs = 0;
+    const { instance, paths, config, options } = coordinator(t, { run: async (program, args, cwd, opts) => {
+        if (program === 'git') return { stdout: '1'.repeat(40) };
+        if (args[0] === '--version') return { stdout: pnpm };
+        if (args[0] === 'pack') assert.fail('must not repack inspected tarballs');
+        if (args[0] === 'check:packages') {
+            packs++;
+            const dir = opts.env.HEARTHLOG_PACK_DIR;
+            mkdirSync(dir, { recursive: true });
+            for (const name of ['sdk', 'tooling', 'czech']) writeFileSync(join(dir, `hearthlog-${name}-0.1.9.tgz`), name);
+        }
+        if (fail && args.includes('ledger:test')) throw new Error('test failed');
+        return { stdout: '' };
+    } });
+    instance.state.repositories.core = { repo: config.core.repo, path: paths.core, sha: 'a'.repeat(40) };
+    const plan = makePlan(config, options, paths);
+    const lock = join(paths.core, 'pnpm-lock.yaml');
+    writeFileSync(lock, 'original');
+    const validate = () => instance.validateCore(plan, paths.core);
+    await assert.rejects(validate, /test failed/);
+    fail = false;
+    const overrides = await validate();
+    assert.equal(packs, 2);
+    assert.deepEqual(await validate(), overrides);
+    assert.equal(packs, 2);
+    const sdk = overrides['@hearthlog/sdk'].slice(5);
+    writeFileSync(sdk, 'changed');
+    await validate();
+    assert.equal(readFileSync(sdk, 'utf8'), 'sdk');
+    assert.equal(packs, 3);
+    writeFileSync(lock, 'updated');
+    await validate();
+    pnpm = '11.0.0';
+    await validate();
+    assert.equal(packs, 5);
+});
+
+test('candidate site cache requires the same resolved lock and package bytes', async (t) => {
+    const { instance, paths, config, options, root } = coordinator(t, { run: async (program) =>
+        ({ stdout: program === 'git' ? '2'.repeat(40) : '10.32.1' }) });
+    instance.state.repositories.tenant = { repo: config.tenants.home.repo, path: paths.tenant, sha: 'b'.repeat(40) };
+    const plan = makePlan(config, options, paths);
+    const file = join(root, 'sdk.tgz');
+    writeFileSync(file, 'original');
+    let runs = 0;
+    instance.validateSite = async () => { runs++; };
+    const validate = () => instance.validateSites(plan, paths, { '@hearthlog/sdk': 'file:' + file });
+    await validate();
+    await validate();
+    assert.equal(runs, 1);
+    writeFileSync(file, 'changed');
+    await validate();
+    writeFileSync(join(paths.tenant, 'pnpm-lock.yaml'), 'updated');
+    await validate();
+    assert.equal(runs, 3);
+});

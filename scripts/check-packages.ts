@@ -12,11 +12,12 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { bundleDigest } from './release/bundle.mjs';
 import { auditFiles } from '../packages/tooling/src/security/audit-push.js';
 import { loadForbiddenList } from '../packages/tooling/src/security/forbidden-identities.js';
 
@@ -56,6 +57,9 @@ function listFiles(directory: string, prefix = ''): string[] {
 const work = mkdtempSync(join(tmpdir(), 'hearthlog-packages-'));
 const problems: string[] = [];
 const unpackedRoots: string[] = [];
+const output = process.env.HEARTHLOG_PACK_DIR;
+const manifests: { name: string; version: string }[] = [];
+if (output) mkdirSync(output, { recursive: true });
 let published = 0;
 try {
     for (const folder of readdirSync(join(REPOSITORY, 'packages')).sort()) {
@@ -94,6 +98,12 @@ try {
         for (const file of files.filter((candidate) => UNWANTED.test(candidate))) fail(`ships ${file}`);
 
         const manifest = JSON.parse(readFileSync(join(unpacked, 'package.json'), 'utf8')) as Manifest;
+        if (!source.name || !source.version || manifest.name !== source.name || manifest.version !== source.version) {
+            fail('packed name or version differs from the source');
+        } else if (output) {
+            manifests.push({ name: source.name, version: source.version });
+            copyFileSync(join(destination, tarball), join(output, tarball));
+        }
         if (/"workspace:/.test(JSON.stringify(manifest))) fail('still has a workspace: range after pack');
 
         const wanted = [...targets(manifest.exports), ...targets(manifest.bin)];
@@ -130,3 +140,11 @@ if (problems.length > 0) {
     process.exit(1);
 }
 console.log(`\n${published} packages pack cleanly.`);
+
+if (output) {
+    const digest = bundleDigest(output, manifests);
+    console.log(`Validated release bundle ${digest}`);
+    if (process.env.GITHUB_OUTPUT) {
+        appendFileSync(process.env.GITHUB_OUTPUT, `digest=${digest}\n`);
+    }
+}

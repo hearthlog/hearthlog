@@ -105,6 +105,7 @@ export function renderSite(options: InitOptions): Array<[string, string]> {
         [".generated/package.json", template("generated-package.json.tmpl")],
         ["pnpm-workspace.yaml", template("pnpm-workspace.yaml.tmpl")],
         [".github/workflows/deploy.yml", renderWorkflow(id)],
+        [".github/release-artifact.mjs", template("../release-artifact.mjs")],
         [".github/dependabot.yml", template("dependabot.yml.tmpl")],
         [".gitignore", template("gitignore.tmpl")],
         ["README.md", render(template("README.md.tmpl"), values)],

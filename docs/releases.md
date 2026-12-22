@@ -167,6 +167,40 @@ the unchanged modules' **actual locked published packages**, so unpublished modu
 branch changes cannot silently enter the tenant. Existing core integration CI
 still runs separately.
 
+## Reusing validated builds
+
+During local validation the coordinator keeps checked core tarballs and successful
+module and candidate site results under `.releases/.validation-v2/`. If one check
+fails, a retry can reuse the other results. The keys include the source tree,
+candidate changes, lockfile, coordinator code and Node and pnpm versions. The
+module checker also resolves the throwaway site's own dependencies and compares
+its lock and the actual override tarball hashes before skipping the build and
+unit tests. Older tooling runs the full check. The final site install and validation
+from the registry remain separate because local overrides change the lockfile.
+You can remove this cache between runs without deleting release state. A completed
+stage recorded in `state.json` still resumes normally.
+
+The core Release workflow checks its own tarballs once. Its protected job checks
+the tag commit, exact file set and digest before sending those files to npm.
+A retry skips an existing version only when registry integrity matches. Rerun
+failed jobs while the checked bundle is available (30 days). If it has expired,
+stop and reconcile the tagged release and registry before publishing.
+
+The module and site workflow templates include `.github/release-artifact.mjs`.
+For existing repositories, update the helper and workflows together. Module CI
+tests the packed module in a site. The main and tag jobs can download that archive
+by artifact ID. The site workflow can restore its PR build on main, verify the
+lock, plan and file manifest, and pass the result to the protected deploy job.
+The deploy job verifies the manifest again before using credentials.
+
+Reuse requires one merged, same-repository `release/coordinated-…` PR into main
+for the exact commit, identical source trees (including the lockfile), matching
+Node, pnpm, OS and architecture, and one successful PR run of the expected
+workflow with an unexpired artifact for its latest attempt. Missing or ambiguous
+evidence triggers fresh checks. Download or verification failures stop the job.
+Manual dispatches build afresh. Registry permissions, environment approvals,
+secret scanning and deployment receipt checks still apply.
+
 ## Resuming
 
 Repeat the same request and inventory with `--execute`. You can add `--merge` to

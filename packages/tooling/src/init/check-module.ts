@@ -11,6 +11,7 @@
  * published yet.
  */
 
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -186,6 +187,17 @@ export function sectionTabWarnings(directory: string): string[] {
     return warnings;
 }
 
+// Only the coordinator supplies a key for an immutable module checkout and its
+// installed dependencies. The throwaway site resolves a second, independent lock.
+export function validationDigest(moduleKey: string, work: string, overrides: Record<string, string>): string {
+    const hash = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+    const inputs = ["package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "tenants.json"]
+        .map((file) => hash(readFileSync(join(work, file))));
+    const packages = Object.entries(overrides).map(([name, value]) =>
+        [name, value.startsWith("file:") ? hash(readFileSync(value.slice(5))) : value]);
+    return hash(JSON.stringify([moduleKey, hash(readFileSync(fileURLToPath(import.meta.url))), inputs, packages]));
+}
+
 export function checkModule(options: CheckModuleOptions): void {
     const work = options.work ? resolve(options.work) : mkdtempSync(join(tmpdir(), "hearthlog-check-module-"));
     try {
@@ -196,6 +208,14 @@ export function checkModule(options: CheckModuleOptions): void {
         const sectionTabs = sectionTabWarnings(options.directory);
         if (sectionTabs.length) console.warn(`Warning: ${sectionTabs.length} line(s) draw the module's own section tabs; list the pages as manifest children and PageHeader draws them (AGENTS.md, Navigation):\n  ${sectionTabs.slice(0, 20).join("\n  ")}`);
         run("pnpm", ["install", "--no-frozen-lockfile"], work);
+        const { HEARTHLOG_VALIDATION_CACHE: cache, HEARTHLOG_MODULE_KEY: key } = process.env;
+        const proof = cache && key && /^[a-f0-9]{64}$/.test(key)
+            ? join(cache, validationDigest(key, work, options.overrides ?? {}))
+            : undefined;
+        if (proof && existsSync(proof) && readFileSync(proof, "utf8") === key) {
+            console.log(`Reusing the successful site build and unit tests for ${name}.`);
+            return;
+        }
         run("pnpm", ["build"], work);
         console.log(`${name} composes into a site and builds.`);
         const config = join(work, "vitest.module.config.mjs");
@@ -208,6 +228,10 @@ export function checkModule(options: CheckModuleOptions): void {
             run(process.execPath, [vitest, "run", "--config", config], work);
         } finally {
             rmSync(link, { force: true });
+        }
+        if (proof && key) {
+            mkdirSync(dirname(proof), { recursive: true });
+            writeFileSync(proof, key, { mode: 0o600 });
         }
         console.log(`${name} passes its unit tests.`);
     } finally {

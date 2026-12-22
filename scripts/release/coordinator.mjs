@@ -5,6 +5,7 @@ import { availableParallelism, hostname, loadavg } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { defaultConcurrency, mapWithConcurrency } from '../../packages/tooling/src/deploy/async-utils.ts';
+import { bundleDigest, packageFile, sha256, verifyBundle } from './bundle.mjs';
 import { digest, makePlan, moveSetting, platformPackages, printPlan, readJson, satisfies } from './model.mjs';
 
 export function writeJson(path, value) {
@@ -100,6 +101,7 @@ export class Coordinator {
         this.sleep = dependencies.sleep ?? delay;
         this.log = dependencies.log ?? console.log;
         this.now = dependencies.now ?? (() => Date.now());
+        this.cache = join(dirname(directory), '.validation-v2');
         this.file = join(directory, 'state.json');
         this.state = existsSync(this.file) ? readJson(this.file) : { schema: 1, id: randomUUID().replaceAll('-', '').slice(0, 16), request: this.request(), steps: {}, repositories: {}, actions: {} };
         if (this.state.schema !== 1) throw new Error('Unsupported release state schema');
@@ -324,36 +326,72 @@ export class Coordinator {
         }
     }
 
-    async validateCandidates(plan, paths) {
-        if (plan.publishCore) {
-            await this.shell('pnpm', ['install', '--frozen-lockfile'], paths.core);
-            // Candidate versions exist only in the isolated checkout. The Release workflow owns the real bump/tag.
-            for (const item of platformPackages(paths.core)) writeJson(join(item.directory, 'package.json'), { ...item.manifest, version: plan.core });
-            await this.timed('validate:core', async () => {
-                const checks = [['check:scripts'], ['test:scripts'], ['check:packages'], ['-C', 'dev', 'check:ts']];
-                await batch(checks, this.localJobs, (args) => this.shell('pnpm', args, paths.core));
-                // These share generated files with check:ts. Keep timing-sensitive tests clear of other builds.
-                await this.shell('pnpm', ['-C', 'dev', 'test:unit', '--run'], paths.core);
-                await this.shell('pnpm', ['-C', 'dev', 'ledger:test'], paths.core);
-            });
-        }
-        await this.validateSites(plan, paths);
+    // The coordinator owns these isolated snapshots. Include the immutable source tree,
+    // the candidate edits and the resolved dependencies, never just a version number.
+    async validationKey(repo, path, inputs) {
+        const snapshot = this.state.repositories[repo];
+        const lock = join(path, 'pnpm-lock.yaml');
+        if (!snapshot || !existsSync(lock)) return;
+        const tree = await this.output('git', ['rev-parse', snapshot.sha + '^{tree}'], snapshot.path);
+        const pnpm = await this.output('pnpm', ['--version'], path);
+        if (!/^[a-f0-9]{40}$/.test(tree) || !pnpm) return;
+        const rules = ['coordinator.mjs', 'model.mjs', 'bundle.mjs'].map((file) => sha256(readFileSync(new URL(file, import.meta.url))));
+        return sha256(JSON.stringify([snapshot.repo, tree, inputs, sha256(readFileSync(lock)),
+            rules, process.version, process.platform, process.arch, pnpm]));
     }
 
-    async validateSites(plan, paths) {
-        const tarballs = join(this.directory, 'tarballs');
-        const coreOverrides = Object.fromEntries(plan.platformNames.map((name) => [name, plan.core]));
-        const changed = plan.modules.filter((item) => item.changed);
-        const packages = plan.publishCore ? platformPackages(paths.core) : [];
-        const packed = await this.timed('pack', () => batch([...packages, ...changed], this.localJobs, async (item) => {
-            if (item.changed) {
-                writeJson(join(item.directory, 'package.json'), item.manifest);
-                writeJson(join(item.directory, 'hearthlog.module.json'), item.contract);
+    async validateCore(plan, core) {
+        const packages = platformPackages(core);
+        const manifests = packages.map(({ manifest }) => ({ ...manifest, version: plan.core }));
+        const key = await this.validationKey('core', core, manifests);
+        const root = key ? join(this.cache, 'core', key) : join(this.directory, 'candidate-core');
+        const proof = join(root, 'proof.json');
+        const out = join(root, 'packages');
+        const overrides = Object.fromEntries(manifests.map((manifest) => [manifest.name, 'file:' + join(out, packageFile(manifest))]));
+        if (key && existsSync(proof)) {
+            try {
+                const saved = readJson(proof);
+                if (saved.key === key) {
+                    verifyBundle(out, manifests, saved.digest);
+                    this.log('Reusing checked core packages ' + saved.digest);
+                    return overrides;
+                }
+            } catch {
+                this.log('Incomplete or changed core bundle. Repeating validation.');
             }
+        }
+        rmSync(root, { recursive: true, force: true });
+        await this.shell('pnpm', ['install', '--frozen-lockfile'], core);
+        for (const [i, item] of packages.entries()) writeJson(join(item.directory, 'package.json'), manifests[i]);
+        const checks = [['check:scripts'], ['test:scripts'], ['check:packages'], ['-C', 'dev', 'check:ts']];
+        await batch(checks, this.localJobs, (args) => this.shell('pnpm', args, core,
+            args[0] === 'check:packages' ? { env: { ...this.buildEnv, HEARTHLOG_PACK_DIR: out } } : undefined));
+        // These share generated files with check:ts. Keep timing-sensitive tests clear of other builds.
+        await this.shell('pnpm', ['-C', 'dev', 'test:unit', '--run'], core);
+        await this.shell('pnpm', ['-C', 'dev', 'ledger:test'], core);
+        // Older checkouts inspect packages without exporting their tarballs.
+        if (!existsSync(out)) await batch(packages, this.localJobs, (item) => this.pack(item.directory, out));
+        const digest = bundleDigest(out, manifests);
+        if (key) writeJson(proof, { key, digest });
+        return overrides;
+    }
+
+    async validateCandidates(plan, paths) {
+        const coreOverrides = plan.publishCore
+            ? await this.timed('validate:core', () => this.validateCore(plan, paths.core))
+            : Object.fromEntries(plan.platformNames.map((name) => [name, plan.core]));
+        await this.validateSites(plan, paths, coreOverrides);
+    }
+
+    async validateSites(plan, paths, coreOverrides) {
+        const tarballs = join(this.directory, 'tarballs');
+        const changed = plan.modules.filter((item) => item.changed);
+        const packed = await this.timed('pack', () => batch(changed, this.localJobs, async (item) => {
+            writeJson(join(item.directory, 'package.json'), item.manifest);
+            writeJson(join(item.directory, 'hearthlog.module.json'), item.contract);
             return this.pack(item.directory, tarballs);
         }));
-        Object.assign(coreOverrides, Object.fromEntries(packed.slice(0, packages.length)));
-        const moduleOverrides = Object.fromEntries(packed.slice(packages.length));
+        const moduleOverrides = Object.fromEntries(packed);
         const modules = plan.publishCore ? plan.modules : changed;
         const checks = modules.map((item) => () => this.timed(`validate:module-${item.alias}`, async () => {
             const validation = join(this.directory, 'validation', `module-${item.alias}`);
@@ -362,7 +400,10 @@ export class Coordinator {
             await this.shell('pnpm', ['install', '--no-frozen-lockfile', '--strict-peer-dependencies=false'], validation);
             const overridesFile = join(this.directory, `overrides-${item.alias}.json`);
             writeJson(overridesFile, coreOverrides);
-            await this.shell('pnpm', ['exec', 'hearthlog', 'check-module', '.', '--overrides', overridesFile], validation);
+            const key = await this.validationKey('module-' + item.alias, validation,
+                [item.manifest, item.contract, coreOverrides, sha256(readFileSync(join(validation, 'pnpm-workspace.yaml')))]);
+            const env = key ? { ...this.buildEnv, HEARTHLOG_VALIDATION_CACHE: join(this.cache, 'modules'), HEARTHLOG_MODULE_KEY: key } : this.buildEnv;
+            await this.shell('pnpm', ['exec', 'hearthlog', 'check-module', '.', '--overrides', overridesFile], validation, { env });
         }));
         checks.unshift(() => this.timed('validate:tenant', async () => {
             const site = join(this.directory, 'validation', 'tenant');
@@ -371,7 +412,19 @@ export class Coordinator {
             this.setTenantVersions(site, plan, moduleOverrides);
             this.overrides(site, { ...coreOverrides, ...moduleOverrides });
             await this.shell('pnpm', ['install', '--no-frozen-lockfile', '--strict-peer-dependencies=false'], site);
+            const packages = Object.entries({ ...coreOverrides, ...moduleOverrides }).map(([name, value]) =>
+                [name, value.startsWith('file:') ? sha256(readFileSync(value.slice(5))) : value]);
+            const key = await this.validationKey('tenant', site, [plan, packages]);
+            const proof = key && join(this.cache, 'tenant', key);
+            if (proof && existsSync(proof) && readFileSync(proof, 'utf8') === key) {
+                this.log('Reusing the successful candidate site validation for ' + plan.tenant);
+                return;
+            }
             await this.validateSite(site, plan);
+            if (proof) {
+                mkdirSync(dirname(proof), { recursive: true });
+                writeFileSync(proof, key, { mode: 0o600 });
+            }
         }));
         await batch(checks, this.localJobs, (check) => check());
     }
