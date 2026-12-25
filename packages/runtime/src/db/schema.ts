@@ -14,6 +14,7 @@ import {
 import { MODULE_PROJECTIONS } from '#generated/modules';
 import { repairStoredProgress } from '../store/sync-progress.js';
 import { HISTORY_INDEX_ADDED_COLUMNS, HISTORY_INDEX_DDL } from './history-index-schema.js';
+import { dropEntityTable, ensureListIndexes, listIndexObjects } from './list-indexes.js';
 import { allModuleTables, BASELINE_PROJECTION_VERSION } from './module-projections.js';
 import { MIN_IN_PLACE_SCHEMA_VERSION, SCHEMA_VERSION } from './schema-version.js';
 import type { Database, SchemaMigrationContext } from './types.js';
@@ -206,6 +207,9 @@ export async function inspectCoreSchema(
                     SELECT 1 FROM sqlite_master
                     WHERE type = 'index' AND name = expected.name AND tbl_name = expected.table_name
                 )
+            ) AND NOT EXISTS (
+                SELECT 1 FROM json_each(${JSON.stringify(listIndexObjects(approvedTables))})
+                WHERE value NOT IN (SELECT name FROM sqlite_master)
             ) AS healthy
     `.execute(database);
     return result.rows[0];
@@ -225,11 +229,12 @@ export async function recreateModuleProjectionTablesFor(
     await database.transaction().execute(async (tx) => {
         await tx.deleteFrom('schema_meta').where('key', 'like', 'projection-fingerprint:%').execute();
         for (const table of tables) {
-            await sql.raw(`DROP TABLE IF EXISTS "${table}"`).execute(tx);
+            await dropEntityTable(tx, table);
         }
         const recreated = new Set(tables.filter((table) => approvedTables.has(table)));
         for (const ddl of getEntityDDLForTables(recreated)) await sql.raw(ddl).execute(tx);
         for (const ddl of getEntityIndexDDLForTables(recreated)) await sql.raw(ddl).execute(tx);
+        await ensureListIndexes(tx, recreated);
     });
 }
 
@@ -538,10 +543,11 @@ async function reconcileEntityScope(
             await tx.deleteFrom('schema_meta').where('key', 'like', 'projection-fingerprint:%').execute();
         }
         for (const tableName of ENTITY_TABLE_NAMES) {
-            if (!approvedTables.has(tableName)) await sql.raw(`DROP TABLE IF EXISTS "${tableName}"`).execute(tx);
+            if (!approvedTables.has(tableName)) await dropEntityTable(tx, tableName);
         }
         for (const ddl of getEntityDDLForTables(approvedTables)) await sql.raw(ddl).execute(tx);
         for (const ddl of getEntityIndexDDLForTables(approvedTables)) await sql.raw(ddl).execute(tx);
+        await ensureListIndexes(tx, approvedTables);
     });
 }
 

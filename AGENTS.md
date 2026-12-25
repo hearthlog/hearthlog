@@ -144,7 +144,9 @@ Notes:
   `packages/runtime/src/db/schema-version.ts` when the materialized schema changes. A new
   column or changed meaning in a module's read model raises that module's
   `projectionVersion` instead: its tables are dropped, recreated, and refilled
-  from raw events (never write an `ALTER TABLE` for a module table), and a
+  from raw events (never write an `ALTER TABLE` for a module table). Marking a
+  JSON list field `indexedList` needs no bump: its `<table>__<field>` table is
+  created and filled from the records on the next start. A
   database older than `MIN_IN_PLACE_SCHEMA_VERSION` gets the same treatment.
   Core tables and anything beyond a new standard table still need an explicit
   migration in `packages/runtime/src/db/index.ts`. Keep
