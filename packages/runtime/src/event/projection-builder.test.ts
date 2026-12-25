@@ -89,6 +89,25 @@ describe('field presence', () => {
         expect(row()).toEqual({ title: 'Dentist, Brno', notes: '', start_time: '09:00' });
     });
 
+    it('takes each field from the newest event that names it: waiting edits first, then by record version, not by time', async () => {
+        const db = fixture();
+        const entityId = 'calendar_event:event-1';
+        const edit = (id: string, entityVersion: number | null, timestamp: number, payload: Record<string, unknown>) =>
+            db.addEvent({ id, type: entityVersion === 1 ? 'CALENDAR_EVENT_ADDED' : 'CALENDAR_EVENT_UPDATED', timestamp, entityId,
+                entityVersion, logVersion: entityVersion, ...(entityVersion === null ? { syncState: 'pending' } : {}),
+                payload: { id: 'event-1', ...payload } });
+        edit('add', 1, 5_000, { title: 'First', eventDate: '2026-10-12', notes: 'one', startTime: '08:00' });
+        edit('third', 3, 2_000, { title: 'Third', startTime: '10:00' });
+        edit('second', 2, 9_000, { title: 'Second', notes: 'two' });
+        edit('waiting', null, 1_000, { startTime: '11:00' });
+        await db.rebuild('calendar_event');
+        const read = () => db.sqlite.prepare('SELECT title, notes, start_time, created_at, updated_at FROM calendar_events').get();
+        const expected = { title: 'Third', notes: 'two', start_time: '11:00', created_at: '1970-01-01 00:00:01', updated_at: '1970-01-01 00:00:01' };
+        expect(read()).toEqual(expected);
+        await db.project('calendar_event', [entityId]);
+        expect(read()).toEqual(expected);
+    });
+
     it('skips a record whose updates arrive without the creation that carries its required fields', async () => {
         const db = fixture();
         const orphan = 'calendar_event:orphan';

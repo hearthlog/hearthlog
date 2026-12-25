@@ -34,8 +34,6 @@ export interface EntityProjectionConfig {
     entityName: string;
     /** Target table name (e.g., 'calendar_events') */
     tableName: string;
-    /** Entity ID field alias in CTEs (e.g., 'asset_id', 'tx_id') */
-    entityIdAlias: string;
     /** Event types to include in projection */
     eventTypes: string[];
     /** The 'removed' event type that marks entity deletion */
@@ -76,43 +74,20 @@ export function qualifiedIdentifier(schema: string | undefined, name: string): s
         : quoteIdentifier(name);
 }
 
-/**
- * Builds the field extraction expressions for the entity_events CTE. Each
- * field also records whether the payload names it: an explicit null clears a
- * value, while an omitted key leaves it unchanged.
- */
-function buildFieldExtractions(fields: FieldConfig[]): string {
-    return fields
-        .map(f => `json_extract(payload, '$.${f.payloadKey}') AS ${f.name},
-                    json_type(payload, '$.${f.payloadKey}') IS NOT NULL AS ${presenceColumn(f)}`)
-        .join(',\n                    ');
-}
-
-function presenceColumn(field: FieldConfig): string {
-    return `__present_${field.name}`;
+/** A payload key as a SQL string. */
+function keyLiteral(field: FieldConfig): string {
+    return `'${field.payloadKey.replace(/'/g, "''")}'`;
 }
 
 /**
- * Builds the FIRST_VALUE window function expressions for the 'w' CTE
- */
-function buildWindowFunctions(fields: FieldConfig[], entityIdAlias: string): string {
-    return fields
-        .map(f => `
-                    FIRST_VALUE(${f.name}) OVER (
-                        PARTITION BY ${entityIdAlias}
-                        ORDER BY ${presenceColumn(f)} DESC, (entity_version IS NULL) DESC, entity_version DESC, local_sequence DESC, timestamp DESC, id DESC
-                        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-                    ) AS final_${f.name}`)
-        .join(',');
-}
-
-/**
- * Builds the final SELECT field expressions with type casting and defaults
+ * Builds the final SELECT field expressions with type casting and defaults. `latest` holds one row per record and
+ * payload key: the value of the newest event that names the key. An explicit null there clears a field, while a key
+ * no event names has no row; both read as null.
  */
 function buildFinalFields(fields: FieldConfig[]): string {
     return fields
         .map(f => {
-            let expr = `final_${f.name}`;
+            let expr = `MAX(CASE WHEN latest.__key = ${keyLiteral(f)} THEN latest.__value END)`;
             if (f.cast) {
                 expr = `CAST(${expr} AS ${f.cast})`;
             }
@@ -121,9 +96,9 @@ function buildFinalFields(fields: FieldConfig[]): string {
                 // Plain string literals should be quoted
                 const isSqlExpression = typeof f.default === 'string' && f.default.includes('(');
                 const deterministicTimeDefault = f.default === "date('now')"
-                    ? "date(created_ts/1000, 'unixepoch')"
+                    ? "date(heads.__created_ts/1000, 'unixepoch')"
                     : f.default === "datetime('now')"
-                        ? "datetime(created_ts/1000, 'unixepoch')"
+                        ? "datetime(heads.__created_ts/1000, 'unixepoch')"
                         : null;
                 const defaultVal = deterministicTimeDefault ?? (
                     typeof f.default === 'string' && !isSqlExpression
@@ -161,8 +136,8 @@ function buildColumnLists(fields: FieldConfig[]): { insertCols: string; selectCo
             'log_id',
             'id',
             ...fieldNames,
-            "datetime(created_ts/1000, 'unixepoch') AS created_at",
-            "datetime(updated_ts/1000, 'unixepoch') AS updated_at",
+            "datetime(__created_ts/1000, 'unixepoch') AS created_at",
+            "datetime(__updated_ts/1000, 'unixepoch') AS updated_at",
         ].join(', '),
     };
 }
@@ -227,11 +202,10 @@ function buildProjectionSQL(
     options: ProjectionBuildOptions,
     entityId?: string | readonly string[],
 ): RawBuilder<unknown> {
-    const { tableName, entityIdAlias, eventTypes, removedEventType, fields } = config;
+    const { tableName, eventTypes, removedEventType, fields } = config;
     const { insertCols, selectCols } = buildColumnLists(fields);
-    const fieldExtractions = buildFieldExtractions(fields);
-    const windowFunctions = buildWindowFunctions(fields, entityIdAlias);
     const finalFields = buildFinalFields(fields);
+    const payloadKeys = [...new Set(fields.map(keyLiteral))].join(', ');
     const eventTypeValues = eventTypes.map((eventType) => sql`${eventType}`);
     const entityFilter = entityId === undefined
         ? sql``
@@ -240,47 +214,54 @@ function buildProjectionSQL(
             : sql`AND entity_id IN (${sql.join(entityId)})`;
     const targetTable = sql.raw(qualifiedIdentifier(options.target?.schema, tableName));
 
+    // One sort ranks each record's events, one grouping keeps the newest value of every payload key. In `latest`, MIN()
+    // is the only aggregate, so SQLite reads `__value` from the row that has the minimum: the newest naming the key.
     return sql`
         INSERT INTO ${targetTable} (${sql.raw(insertCols)})
         ${buildCommonCTEs(context.tenantId, context.logId, options)},
-        entity_events AS (
+        ranked AS MATERIALIZED (
             SELECT
-                id,
+                json_extract(payload, '$.id') AS __record,
                 type,
                 timestamp,
-                entity_version,
-                local_sequence,
-                json_extract(payload, '$.id') AS ${sql.raw(entityIdAlias)},
-                ${sql.raw(fieldExtractions)}
+                payload,
+                ROW_NUMBER() OVER (
+                    PARTITION BY json_extract(payload, '$.id')
+                    ORDER BY (entity_version IS NULL) DESC, entity_version DESC, local_sequence DESC, timestamp DESC, id DESC
+                ) AS __rank
             FROM effective
             WHERE type IN (${sql.join(eventTypeValues, sql`, `)})
               ${entityFilter}
         ),
-        w AS (
+        heads AS (
             SELECT
-                *,
-                MIN(timestamp) OVER (PARTITION BY ${sql.raw(entityIdAlias)}) AS created_ts,${sql.raw(windowFunctions)},
-                ROW_NUMBER() OVER (
-                    PARTITION BY ${sql.raw(entityIdAlias)}
-                    ORDER BY (entity_version IS NULL) DESC, entity_version DESC, local_sequence DESC, timestamp DESC, id DESC
-                ) AS rn
-            FROM entity_events
+                __record,
+                MIN(timestamp) AS __created_ts,
+                MAX(CASE WHEN __rank = 1 THEN timestamp END) AS __updated_ts
+            FROM ranked
+            GROUP BY __record
+            HAVING MAX(CASE WHEN __rank = 1 THEN type END) <> ${removedEventType}
+        ),
+        latest AS (
+            SELECT ranked.__record, field.key AS __key, field.value AS __value, MIN(ranked.__rank)
+            FROM ranked, json_each(ranked.payload) AS field
+            WHERE field.key IN (${sql.raw(payloadKeys)})
+            GROUP BY ranked.__record, field.key
         ),
         final AS (
             SELECT
                 ${context.tenantId} AS tenant_id,
                 ${context.logId} AS log_id,
-                ${sql.raw(entityIdAlias)} AS id,
+                heads.__record AS id,
                 ${sql.raw(finalFields)},
-                type,
-                created_ts,
-                timestamp AS updated_ts
-            FROM w
-            WHERE rn = 1
+                heads.__created_ts,
+                heads.__updated_ts
+            FROM heads LEFT JOIN latest ON latest.__record = heads.__record
+            GROUP BY heads.__record
         )
         SELECT ${sql.raw(selectCols)}
         FROM final
-        WHERE type <> ${removedEventType}${sql.raw(buildRequiredFilter(fields))}
+        WHERE TRUE${sql.raw(buildRequiredFilter(fields))}
     `;
 }
 
@@ -387,7 +368,6 @@ export function createProjectionConfigFromDefinition(def: EntityDefinition): Ent
     return {
         entityName: def.name,
         tableName: def.table,
-        entityIdAlias: `${def.name}_id`,
         eventTypes: eventTypes,
         removedEventType: eventTypes[2], // REMOVED event
         fields: def.fields.map((field: EntityFieldDefinition) => ({
