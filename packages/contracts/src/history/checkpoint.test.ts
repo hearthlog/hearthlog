@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCheckpointEvents, checkpointEntityEvents, checkpointSelection, foldCheckpointEvent, mergeCheckpointEntityState, newCheckpointEntityState, type CheckpointEvent } from './checkpoint.js';
+import { buildCheckpointEvents, checkpointEntityEvents, checkpointRecord, checkpointSelection, foldCheckpointEvent, mergeCheckpointEntityState, newCheckpointEntityState, type CheckpointEvent } from './checkpoint.js';
 import { selectReplayEvents } from './replay-selection.js';
 
 const event = (version: number, payload: Record<string, unknown>, type = 'RECORD_UPDATED'): CheckpointEvent => ({
@@ -38,6 +38,20 @@ describe('checkpoint replay witnesses', () => {
             for (const stretch of [source.slice(0, first), source.slice(first, second), source.slice(second)]) mergeCheckpointEntityState(state, fold(stretch));
             expect(state).toEqual(fold(source));
         }
+    });
+    it('folds a record into its newest values, and leaves entities it could misread to replay', () => {
+        const source = [event(1, { id: 'one', title: 'first', note: 'kept', tags: ['a'] }, 'RECORD_ADDED'), event(2, { id: 'one', title: 'second', note: null }),
+            { ...event(3, { id: 'one', added: true }), timestamp: 500 }];
+        expect(checkpointRecord(source)).toEqual(['record:one', 'RECORD_UPDATED', 3, 3, 500, 500, { id: 'one', title: 'second', note: null, tags: ['a'], added: true }]);
+        expect(checkpointRecord([...source, event(4, { id: 'one' }, 'RECORD_REMOVED')].reverse())).toMatchObject(['record:one', 'RECORD_REMOVED', 4, 4, 500, 4000, { title: 'second' }]);
+        for (const odd of [event(4, { title: 'No record id' }), event(4, { id: 'two' }), event(4, { id: 'one' }, 'OTHER_UPDATED'), event(4, { id: 'one' }, 'RECORD_MERGED')]) {
+            expect(checkpointRecord([...source, odd])).toBeNull();
+        }
+        expect(checkpointRecord(source.map(item => ({ ...item, entityId: 'legacyRecord:one' })))).toBeNull();
+        expect(checkpointRecord([{ ...event(1, { id: 1 }), entityId: 'record:1' }])).toBeNull();
+        expect(checkpointRecord([event(1, { id: 'one' }, 'ENTITY_TYPE_UPDATED')])).toBeNull();
+        expect(checkpointRecord(source, new Set(['RECORD_ADDED']))).toBeNull();
+        expect(checkpointRecord([])).toBeNull();
     });
     it('retains lifecycle transitions and arbitrary definition events without inventing source facts', () => {
         const source = [event(1, { id: 'one' }, 'RECORD_ADDED'), event(2, { id: 'one' }, 'RECORD_REMOVED'),

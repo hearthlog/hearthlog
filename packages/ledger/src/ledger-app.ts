@@ -225,10 +225,11 @@ export class LedgerApp extends DurableObject<Env> {
         });
     }
 
-    async checkpointChunk(access: AccessClaims, logId: string, index: number): Promise<RpcResult<Omit<CheckpointChunk, 'events'> & { events: StoredEvent[] }>> {
+    async checkpointChunk(access: AccessClaims, logId: string, index: number, form?: 'records'): Promise<RpcResult<Omit<CheckpointChunk, 'events'> & { events: StoredEvent[] }>> {
         return rpcCall(async () => {
             this.currentAccess(access);
-            const result = await this.maintenance().chunk(parseUuid(logId, 'log id'), parseNonnegativeInteger(index, 'page'));
+            const store = this.maintenance(), log = parseUuid(logId, 'log id'), page = parseNonnegativeInteger(index, 'page');
+            const result = form === 'records' ? await store.chunk(log, page, form) : await store.chunk(log, page);
             this.currentAccess(access);
             return rpcSuccess({ ...result, events: result.events.map(event => ({ ...event, payload: event.payload as StoredEvent['payload'] })) });
         });

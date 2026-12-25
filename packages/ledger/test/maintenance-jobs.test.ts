@@ -1,6 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { buildCheckpointEvents, type CheckpointEvent } from "@hearthlog/contracts/history/checkpoint";
+import { EVENT_SCHEMAS } from "#generated/event-schemas";
+import { buildCheckpointEvents, checkpointDigest, checkpointRecord, type CheckpointEvent, type CheckpointRecordChunk } from "@hearthlog/contracts/history/checkpoint";
 import { verifyAccess } from "../src/auth";
 import { MAX_ATTEMPTS, type LogMaintenanceStore } from "../src/log-maintenance";
 import type { RpcResult, RpcSuccess } from "../src/rpc";
@@ -61,9 +62,33 @@ async function compareSnapshot(access: Awaited<ReturnType<typeof provision>>["cl
         expectSuccess(page);
         history.push(...(page.body.events as unknown as CheckpointEvent[]));
     }
-    const expected = { versions: buildCheckpointEvents(history, manifest.throughVersion).map(event => event.version),
+    const retained = buildCheckpointEvents(history, manifest.throughVersion);
+    const expected = { versions: retained.map(event => event.version),
         claims: new Map(history.map(event => [event.entityId, { currentVersion: event.entityVersion, logVersion: event.version }])) };
-    return { versions, claims, expected };
+
+    // The finished records say the same: each folds its entity's events, and a claim is its last version unless listed.
+    const records = new Map<string, unknown>(), derived = new Map<string, unknown>(), listed = new Map<string, unknown>(), events: CheckpointEvent[] = [];
+    for (const [index, page] of manifest.records!.pages.entries()) {
+        const chunk = await stub.checkpointChunk(access, logId, index, "records");
+        expectSuccess(chunk);
+        const body = chunk.body as unknown as CheckpointRecordChunk;
+        expect(await checkpointDigest(JSON.stringify(body))).toBe(page.sha256);
+        expect(body.records.length + body.events.length).toBe(page.count);
+        for (const record of body.records) {
+            expect(records.has(record[0])).toBe(false);
+            records.set(record[0], record);
+            derived.set(record[0], { currentVersion: record[2], logVersion: record[3] });
+        }
+        for (const event of body.events) { events.push(event); derived.set(event.entityId, { currentVersion: event.entityVersion, logVersion: event.version }); }
+        for (const { entityId, ...claim } of body.claims) listed.set(entityId, claim);
+    }
+    const byEntity = Map.groupBy(retained, event => event.entityId);
+    const folded = [...byEntity].map(([entityId, own]) => [entityId, checkpointRecord(own, new Set(Object.keys(EVENT_SCHEMAS)))] as const);
+    expect(records).toEqual(new Map(folded.filter(([, record]) => record)));
+    expect(events.map(event => event.version).sort((a, b) => a - b))
+        .toEqual(folded.flatMap(([entityId, record]) => record ? [] : byEntity.get(entityId)!.map(event => event.version)).sort((a, b) => a - b));
+    expect(new Map([...derived, ...listed])).toEqual(expected.claims);
+    return { versions, claims, expected, listed, events };
 }
 
 async function alarmsUntilDone(stub: ReturnType<typeof env.LEDGER_APP.getByName>, state: () => Promise<{ status?: string } | null | undefined>, limit = 200) {
@@ -98,6 +123,7 @@ describe("server-driven log maintenance", () => {
         const writes = await runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<{ writes: number }>(
             "SELECT writes FROM log_maintenance_jobs WHERE kind = 'snapshot'").one().writes);
         expect(writes).toBeLessThan(720 / 2); // the R2 work-file builder spent ~2 writes per event
+        expect(snapshot.body.checkpoint!.records!.count).toBe(12); // one finished record each
         await runInDurableObject(stub, async (_instance, state) => expect(await state.storage.getAlarm()).toBeNull());
 
         const preview = await stub.compactionPreview(app.claims, logId);
@@ -229,7 +255,7 @@ describe("server-driven log maintenance", () => {
         await run("snapshot");
         const phase = await runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<{ phase: string }>(
             "SELECT phase FROM log_maintenance_jobs WHERE kind = 'snapshot' ORDER BY rowid DESC LIMIT 1").one().phase);
-        expect(phase).toBe("pages");
+        expect(phase).toBe("records");
 
         const { versions, claims, expected } = await compareSnapshot(app.claims, stub, logId);
         expect(versions).toEqual(expected.versions);
@@ -260,14 +286,17 @@ describe("server-driven log maintenance", () => {
         const verify = async () => {
             await until(job => job.status === "complete");
             expect(await work()).toEqual([]);
-            const { versions, claims, expected } = await compareSnapshot(app.claims, stub, logId);
-            expect(versions).toEqual(expected.versions);
-            expect(claims).toEqual(expected.claims);
+            const snapshot = await compareSnapshot(app.claims, stub, logId);
+            expect(snapshot.versions).toEqual(snapshot.expected.versions);
+            expect(snapshot.claims).toEqual(snapshot.expected.claims);
+            return snapshot;
         };
 
         await start();
         await until(job => job.phase === "claims");
         expect((await work()).filter(key => key.includes("/run-"))).toHaveLength(4);
+        await until(job => job.phase === "records");
+        expect((await work()).filter(key => key.includes("/events-"))).toHaveLength(1);
         await verify();
         expect(steps.filter(step => step.startsWith("fold"))).toEqual(["fold 0", "fold 512", "fold 1024", "fold 1536"]);
 
@@ -279,13 +308,32 @@ describe("server-driven log maintenance", () => {
         await verify();
         expect(steps).toContain("null 1640");
 
+        // A record whose last change was undone keeps its claim at that change; a record of another kind is replayed.
+        const append = async (type: string, entityId: string, payload: Record<string, string>, baseEntityVersion?: number) => {
+            const event = { id: crypto.randomUUID(), entityId, type, payload, ...(baseEntityVersion ? { baseEntityVersion } : {}) };
+            expectSuccess(await stub.appendEvents(app.claims, logId, { requestId: crypto.randomUUID(), events: [event] }, 2));
+            return event.id;
+        };
+        const undone = crypto.randomUUID(), other = crypto.randomUUID(), marker = crypto.randomUUID();
+        await append("CALENDAR_EVENT_ADDED", `calendar_event:${undone}`, { id: undone, title: "Kept", eventDate: "2026-10-22" });
+        const eventId = await append("CALENDAR_EVENT_UPDATED", `calendar_event:${undone}`, { id: undone, title: "Undone" }, 1);
+        await append("EVENT_TOMBSTONED", `event_tombstone:${marker}`, { eventId });
+        await append("RECIPE_ADDED", `recipe:${other}`, { id: other, title: "Unknown here" });
+        await start();
+        await until(job => job.phase === "records");
+        await env.LEDGER_ARCHIVE.delete((await work()).filter(key => key.includes("/events-")));
+        const { listed, events } = await verify();
+        expect(steps).toContain("null 1644");
+        expect(listed.get(`calendar_event:${undone}`)).toEqual({ currentVersion: 2, logVersion: 1642 });
+        expect(events.map(event => event.entityId)).toEqual([`recipe:${other}`]);
+
         // An earlier version kept all the work in one object, referenced as `key#sha256`.
         await editAll(42);
         await start();
-        const key = `v1/${app.appId}/${logId}/work/earlier/fold-1640-0.json`;
+        const key = `v1/${app.appId}/${logId}/work/earlier/fold-1644-0.json`;
         await env.LEDGER_ARCHIVE.put(key, "{}");
         await runInDurableObject(stub, (_instance, state) => { state.storage.sql.exec(
-            "UPDATE log_maintenance_jobs SET phase = 'pages', cursor = 1680, entity_cursor = ? WHERE status = 'building'", `${key}#${"0".repeat(64)}`); });
+            "UPDATE log_maintenance_jobs SET phase = 'pages', cursor = 1684, entity_cursor = ? WHERE status = 'building'", `${key}#${"0".repeat(64)}`); });
         await until(job => job.phase === null);
         await env.LEDGER_ARCHIVE.delete(key);
         await verify();
