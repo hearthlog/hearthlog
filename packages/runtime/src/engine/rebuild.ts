@@ -11,7 +11,7 @@ import { migrateCoreSchema, recreateModuleProjectionTablesFor } from '../db/sche
 import { SCHEMA_VERSION } from '../db/schema-version.js';
 import type { Database } from '../db/types.js';
 import { materializeDynamicEntities } from '../event/dynamic-materializer.js';
-import { buildBulkProjectionSQL, type EntityProjectionConfig } from '../event/projection-builder.js';
+import { buildBulkProjectionSQL, buildRecordProjectionSQL, RECORD_ROW_PREFIX, type EntityProjectionConfig } from '../event/projection-builder.js';
 import { reconcileRestoredEvents } from '../history/legacy-replay.js';
 import type { MaterializerDeps, MaterializerScope } from './types.js';
 import { rebuildVersionCacheWith } from './versions.js';
@@ -116,6 +116,18 @@ async function rebuildDynamicDefinitionsInTx(
     }
 }
 
+/** Fill emptied tables: straight from the snapshot's finished records where there are any, the rest from events. */
+async function fillTables(tx: Transaction<Database>, scope: MaterializerScope, configs: readonly EntityProjectionConfig[]): Promise<void> {
+    const finished = await tx.selectFrom('checkpoint_events').select('id')
+        .where('tenant_id', '=', scope.tenantId).where('log_id', '=', scope.logId)
+        .where('id', '>=', RECORD_ROW_PREFIX).where('id', '<', `${RECORD_ROW_PREFIX}\uffff`)
+        .limit(1).executeTakeFirst();
+    for (const config of configs) {
+        if (finished) await buildRecordProjectionSQL(config, scope).execute(tx);
+        await buildBulkProjectionSQL(config, scope, { exceptFinishedRecords: Boolean(finished) }).execute(tx);
+    }
+}
+
 /** Rebuild all static and dynamic projections inside the caller's transaction. */
 export async function rebuildProjectionStateInTx(
     tx: Transaction<Database>,
@@ -144,9 +156,7 @@ export async function rebuildProjectionStateInTx(
         .execute();
     deps.log?.info?.('[Event] Read model tables cleared for scope');
 
-    for (const config of configs) {
-        await buildBulkProjectionSQL(config, scope).execute(tx);
-    }
+    await fillTables(tx, scope, configs);
 }
 
 export async function rebuildReadModelWith(
@@ -169,13 +179,14 @@ export async function rebuildReadModelWith(
 async function refillTablesWith(deps: MaterializerDeps, scope: MaterializerScope, tables: ReadonlySet<string>): Promise<void> {
     deps.log?.info?.(`[Event] Refilling ${tables.size} read model tables`);
     await deps.db.transaction().execute(async (tx) => {
-        for (const config of deps.registry.staticConfigs().filter(({ tableName }) => tables.has(tableName))) {
-            await tx.deleteFrom(config.tableName as keyof Database)
+        const configs = deps.registry.staticConfigs().filter(({ tableName }) => tables.has(tableName));
+        for (const { tableName } of configs) {
+            await tx.deleteFrom(tableName as keyof Database)
                 .where('tenant_id', '=', scope.tenantId)
                 .where('log_id', '=', scope.logId)
                 .execute();
-            await buildBulkProjectionSQL(config, scope).execute(tx);
         }
+        await fillTables(tx, scope, configs);
         await markProjectionsCurrentWith({ ...deps, db: tx }, scope);
     });
     deps.onChange?.({ kind: 'rebuild', scope });

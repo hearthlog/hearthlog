@@ -1,4 +1,4 @@
-import type { LogMaintenance, CheckpointChunk, CompactionPreview } from '@hearthlog/contracts/history/checkpoint';
+import type { LogMaintenance, CheckpointChunk, CheckpointRecordChunk, CompactionPreview } from '@hearthlog/contracts/history/checkpoint';
 /**
  * HTTP Client for the Ledger Service API
  *
@@ -100,6 +100,9 @@ export class LedgerClient {
     }
     async getCheckpointChunk(logId: string, page: number): Promise<CheckpointChunk> {
         return this.request({ method: 'GET', path: `/logs/${encodeURIComponent(logId)}/checkpoint`, queryParams: { page } });
+    }
+    async getCheckpointRecords(logId: string, page: number): Promise<CheckpointRecordChunk> {
+        return this.request({ method: 'GET', path: `/logs/${encodeURIComponent(logId)}/checkpoint`, queryParams: { page, form: 'records' } });
     }
     private supportsActionMetadata = false;
     private supportsAppendBatches = false;

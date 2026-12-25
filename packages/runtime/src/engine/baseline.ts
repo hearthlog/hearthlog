@@ -6,13 +6,16 @@ import { sql, type Insertable, type Kysely } from 'kysely';
 import {
     checkpointDigest,
     verifyCheckpointManifest,
+    type CheckpointChunk,
     type CheckpointEvent,
     type CheckpointManifest,
+    type CheckpointRecordChunk,
 } from '@hearthlog/contracts/history/checkpoint';
 import type { Database, RawEventTable } from '../db/types.js';
+import { CREATED_ROW_PREFIX, RECORD_ROW_PREFIX } from '../event/projection-builder.js';
 import { markHistoryIndexStale } from '../history/action-index.js';
 import { markProjectionsCurrentWith, rebuildProjectionStateInTx } from './rebuild.js';
-import type { MaterializerDeps, MaterializerScope } from './types.js';
+import type { MaterializerDeps, MaterializerLedgerClient, MaterializerScope } from './types.js';
 import { rebuildCheckpointVersions } from './versions.js';
 
 export const REPLAY_DIRECTIVES = ['WORKSPACE_RESTORED', 'EVENTS_EXCISED', 'EVENT_TOMBSTONED'] as const;
@@ -58,6 +61,38 @@ async function stageRows(
     await sql`INSERT INTO ${sql.raw(`temp.${table}`)} (${sql.join(STAGED_COLUMNS.map((column) => sql.ref(column)))})
         SELECT ${sql.raw(STAGED_COLUMNS.map((_, index) => `value ->> ${index}`).join(', '))} FROM json_each(${json})`.execute(db);
 }
+
+/** Stage finished records in the form `RECORD_ROW_PREFIX` describes. */
+async function stageRecords(db: Kysely<Database>, records: CheckpointRecordChunk['records'], scope: MaterializerScope): Promise<void> {
+    if (records.length === 0) return;
+    const json = JSON.stringify(records);
+    const columns = sql.raw('id, tenant_id, log_id, local_batch_id, local_sequence, type, timestamp, payload, entity_id, entity_version, log_version, sync_state, projection_state, is_tombstoned');
+    await sql`INSERT INTO temp.checkpoint_stage (${columns})
+        SELECT ${RECORD_ROW_PREFIX} || (value ->> 0), ${scope.tenantId}, ${scope.logId}, 'checkpoint', value ->> 3, value ->> 1, value ->> 5,
+            value -> 6, value ->> 0, value ->> 2, value ->> 3, 'synced', 'effective', 0
+        FROM json_each(${json})`.execute(db);
+    await sql`INSERT INTO temp.checkpoint_stage (${columns})
+        SELECT ${CREATED_ROW_PREFIX} || (value ->> 0), ${scope.tenantId}, ${scope.logId}, 'checkpoint', 0, value ->> 1, value ->> 4,
+            json_object('id', value ->> '$[6].id'), value ->> 0, 0, 0, 'synced', 'effective', 0
+        FROM json_each(${json}) WHERE value ->> 4 < value ->> 5`.execute(db);
+}
+
+/**
+ * The first page of the snapshot's finished records, or null to install its events instead: on an older snapshot, or
+ * when Ledger was rolled back to a version that cannot serve them.
+ */
+async function firstRecordPage(client: MaterializerLedgerClient, manifest: CheckpointManifest): Promise<CheckpointRecordChunk | null> {
+    if (!client.getCheckpointRecords || !manifest.records?.pages.length) return null;
+    try {
+        return await client.getCheckpointRecords(manifest.logId, 0);
+    } catch (error) {
+        const status = (error as { statusCode?: unknown }).statusCode;
+        if (status === 400 || status === 404) return null;
+        throw error;
+    }
+}
+
+const validPosition = (value: unknown, through: number): boolean => Number.isSafeInteger(value) && Number(value) >= 1 && Number(value) <= through;
 
 export async function baselineVersionWith(db: Kysely<Database>, scope: MaterializerScope): Promise<number> {
     const result = await db
@@ -112,17 +147,25 @@ export async function directivesReachBehindWith(
     return false;
 }
 
-/** Install only verified chunks; publish base, projections, claims and coverage together. */
+/**
+ * Install only verified chunks; publish base, projections, claims and coverage together. With `finishedRecords` a device
+ * takes one row per record where the snapshot has them, so its work grows with the library and not with the log; without
+ * it, the events behind them, for a caller that reads those as history.
+ */
 export async function installBaselineWith(
     deps: MaterializerDeps,
     manifest: CheckpointManifest,
     scope: MaterializerScope,
+    options: { finishedRecords?: boolean } = {},
 ): Promise<void> {
     const client = deps.getLedgerClient?.();
     if (!client) throw new Error('Ledger client is required to install a snapshot baseline');
     const session = await client.getSession();
     verifyCheckpointManifest(manifest, session.appId, scope.logId);
     if (await checkpointDigest(JSON.stringify(manifest.pages)) !== manifest.sha256) {
+        throw new Error('Invalid snapshot manifest digest');
+    }
+    if (manifest.records && await checkpointDigest(JSON.stringify(manifest.records.pages)) !== manifest.records.sha256) {
         throw new Error('Invalid snapshot manifest digest');
     }
     await deps.withSchemaLock(async () => {
@@ -132,13 +175,26 @@ export async function installBaselineWith(
         await sql`CREATE TEMP TABLE checkpoint_stage AS SELECT * FROM raw_events WHERE 0`.execute(deps.db);
         await sql`CREATE TEMP TABLE checkpoint_claim_stage AS SELECT * FROM entity_versions WHERE 0`.execute(deps.db);
         try {
-            for (const [index, page] of manifest.pages.entries()) {
-                const chunk = await client.getCheckpointChunk(scope.logId, index);
+            const firstRecords = options.finishedRecords ? await firstRecordPage(client, manifest) : null;
+            const pages = firstRecords ? manifest.records!.pages : manifest.pages;
+            const read = (index: number): Promise<CheckpointChunk | CheckpointRecordChunk> => {
+                const chunk = firstRecords ? client.getCheckpointRecords!(scope.logId, index) : client.getCheckpointChunk(scope.logId, index);
+                // The next page is requested while this one is stored; a failure is reported when its turn comes.
+                void chunk.catch(() => undefined);
+                return chunk;
+            };
+            let next = firstRecords ? Promise.resolve<CheckpointChunk | CheckpointRecordChunk>(firstRecords) : pages.length ? read(0) : null;
+            for (const [index, page] of pages.entries()) {
+                const chunk = await next!;
+                next = index + 1 < pages.length ? read(index + 1) : null;
                 const encoded = JSON.stringify(chunk);
+                const records = 'records' in chunk ? chunk.records : [];
                 if (
                     await checkpointDigest(encoded) !== page.sha256 ||
-                    chunk.events.length !== page.count ||
-                    chunk.events.some((event) => !Number.isSafeInteger(event.version) || event.version < 1 || event.version > manifest.throughVersion) ||
+                    chunk.events.length + records.length !== page.count ||
+                    chunk.events.some((event) => !validPosition(event.version, manifest.throughVersion)) ||
+                    records.some(([entityId, , entityVersion, version]) =>
+                        !entityId || !validPosition(entityVersion, manifest.throughVersion) || !validPosition(version, manifest.throughVersion)) ||
                     chunk.claims.some(
                         (claim) =>
                             !claim.entityId ||
@@ -152,6 +208,7 @@ export async function installBaselineWith(
                     throw new Error('Snapshot page verification failed');
                 }
                 await stageRows(deps.db, 'checkpoint_stage', chunk.events.map((event) => row(event, scope)));
+                await stageRecords(deps.db, records, scope);
                 const now = Date.now();
                 await sql`INSERT INTO temp.checkpoint_claim_stage
                     SELECT ${scope.tenantId}, ${scope.logId}, value ->> 0, value ->> 1, value ->> 2, ${now}
@@ -165,6 +222,13 @@ export async function installBaselineWith(
                     .where('sync_state', '=', 'synced').where('log_version', '<=', manifest.throughVersion).execute();
                 await sql`INSERT INTO checkpoint_events SELECT * FROM temp.checkpoint_stage`.execute(tx);
                 await sql`INSERT INTO checkpoint_claims SELECT * FROM temp.checkpoint_claim_stage`.execute(tx);
+                if (firstRecords) {
+                    // Any other entity's claim is its last row here; the bare column comes from the row with the maximum.
+                    await sql`INSERT INTO checkpoint_claims (tenant_id, log_id, entity_id, current_version, log_version, updated_at)
+                        SELECT tenant_id, log_id, entity_id, MAX(entity_version), log_version, ${Date.now()}
+                        FROM temp.checkpoint_stage WHERE entity_id NOT IN (SELECT entity_id FROM temp.checkpoint_claim_stage)
+                        GROUP BY entity_id`.execute(tx);
+                }
                 await tx.insertInto('log_baselines').values({
                     tenant_id: scope.tenantId,
                     log_id: scope.logId,

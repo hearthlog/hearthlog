@@ -61,7 +61,17 @@ export interface ProjectionBuildOptions {
     boundary?: ProjectionBoundary;
     target?: ProjectionTarget;
     source?: ProjectionSource;
+    /** Leave out the records `buildRecordProjectionSQL` fills. */
+    exceptFinishedRecords?: boolean;
 }
+
+/**
+ * How a device keeps a snapshot's finished records in `checkpoint_events`: one row with the record's last type, versions
+ * and update time and its newest value of every payload key, and one with only its creation time when that is earlier.
+ * Any projection of the record's events reads them correctly; a bulk one can also read them directly.
+ */
+export const RECORD_ROW_PREFIX = 'record:';
+export const CREATED_ROW_PREFIX = 'created:';
 
 /** Quote a SQLite identifier. Values are never accepted as identifiers. */
 export function quoteIdentifier(identifier: string): string {
@@ -79,15 +89,11 @@ function keyLiteral(field: FieldConfig): string {
     return `'${field.payloadKey.replace(/'/g, "''")}'`;
 }
 
-/**
- * Builds the final SELECT field expressions with type casting and defaults. `latest` holds one row per record and
- * payload key: the value of the newest event that names the key. An explicit null there clears a field, while a key
- * no event names has no row; both read as null.
- */
-function buildFinalFields(fields: FieldConfig[]): string {
+/** Builds the final SELECT field expressions with type casting and defaults, from a field's value and the creation time. */
+function buildFinalFields(fields: FieldConfig[], valueOf: (field: FieldConfig) => string, createdTs: string): string {
     return fields
         .map(f => {
-            let expr = `MAX(CASE WHEN latest.__key = ${keyLiteral(f)} THEN latest.__value END)`;
+            let expr = valueOf(f);
             if (f.cast) {
                 expr = `CAST(${expr} AS ${f.cast})`;
             }
@@ -96,9 +102,9 @@ function buildFinalFields(fields: FieldConfig[]): string {
                 // Plain string literals should be quoted
                 const isSqlExpression = typeof f.default === 'string' && f.default.includes('(');
                 const deterministicTimeDefault = f.default === "date('now')"
-                    ? "date(heads.__created_ts/1000, 'unixepoch')"
+                    ? `date(${createdTs}/1000, 'unixepoch')`
                     : f.default === "datetime('now')"
-                        ? "datetime(heads.__created_ts/1000, 'unixepoch')"
+                        ? `datetime(${createdTs}/1000, 'unixepoch')`
                         : null;
                 const defaultVal = deterministicTimeDefault ?? (
                     typeof f.default === 'string' && !isSqlExpression
@@ -140,6 +146,22 @@ function buildColumnLists(fields: FieldConfig[]): { insertCols: string; selectCo
             "datetime(__updated_ts/1000, 'unixepoch') AS updated_at",
         ].join(', '),
     };
+}
+
+const finishedRow = (row: string) => `${row}.id IN ('${RECORD_ROW_PREFIX}' || ${row}.entity_id, '${CREATED_ROW_PREFIX}' || ${row}.entity_id)`;
+
+/**
+ * Whether a finished record is all there is of it: no event names the same record, neither one stored since the snapshot
+ * (accepted or not) nor one the snapshot kept. Any other record is projected from its events and its finished row.
+ */
+function onlyFinished(row: string, config: EntityProjectionConfig, context: Pick<ActiveContext, 'tenantId' | 'logId'>): RawBuilder<unknown> {
+    const named = (table: string) => sql`SELECT json_extract(events.payload, '$.id') FROM ${sql.raw(table)} events
+        WHERE events.tenant_id = ${context.tenantId} AND events.log_id = ${context.logId}
+          AND events.type IN (${sql.join(config.eventTypes.map(type => sql`${type}`), sql`, `)})
+          AND json_extract(events.payload, '$.id') IS NOT NULL`;
+    // A finished record's id is the rest of its entity id, which is cheaper to read than its payload.
+    return sql`substr(${sql.raw(row)}.entity_id, instr(${sql.raw(row)}.entity_id, ':') + 1) NOT IN (
+        ${named('main.raw_events')} UNION ${named('main.checkpoint_events')} AND NOT (${sql.raw(finishedRow('events'))}))`;
 }
 
 /**
@@ -204,7 +226,9 @@ function buildProjectionSQL(
 ): RawBuilder<unknown> {
     const { tableName, eventTypes, removedEventType, fields } = config;
     const { insertCols, selectCols } = buildColumnLists(fields);
-    const finalFields = buildFinalFields(fields);
+    // `latest` holds one row per record and payload key: the value of the newest event that names the key. An explicit null
+    // there clears a field, while a key no event names has no row; both read as null.
+    const finalFields = buildFinalFields(fields, f => `MAX(CASE WHEN latest.__key = ${keyLiteral(f)} THEN latest.__value END)`, 'heads.__created_ts');
     const payloadKeys = [...new Set(fields.map(keyLiteral))].join(', ');
     const eventTypeValues = eventTypes.map((eventType) => sql`${eventType}`);
     const entityFilter = entityId === undefined
@@ -232,6 +256,7 @@ function buildProjectionSQL(
             FROM effective
             WHERE type IN (${sql.join(eventTypeValues, sql`, `)})
               ${entityFilter}
+              ${options.exceptFinishedRecords ? sql`AND NOT (${sql.raw(finishedRow('effective'))} AND ${onlyFinished('effective', config, context)})` : sql``}
         ),
         heads AS (
             SELECT
@@ -298,6 +323,41 @@ export function buildBulkProjectionSQL(
     options: ProjectionBuildOptions = {},
 ): RawBuilder<unknown> {
     return buildProjectionSQL(config, context, options);
+}
+
+/**
+ * Fills a table from a snapshot's finished records in one read, without ranking events. Covers the records nothing else
+ * names (`onlyFinished`); `buildBulkProjectionSQL` with `exceptFinishedRecords` adds the others.
+ */
+export function buildRecordProjectionSQL(
+    config: EntityProjectionConfig,
+    context: Pick<ActiveContext, 'tenantId' | 'logId'>,
+): RawBuilder<unknown> {
+    const { insertCols, selectCols } = buildColumnLists(config.fields);
+    const fields = buildFinalFields(config.fields, f => `json_extract(finished.payload, '$."${f.payloadKey.replace(/'/g, "''")}"')`, 'finished.__created_ts');
+    const live = config.eventTypes.filter(type => type !== config.removedEventType).map(type => sql`${type}`);
+    return sql`
+        INSERT INTO ${sql.raw(quoteIdentifier(config.tableName))} (${sql.raw(insertCols)})
+        WITH finished AS (
+            SELECT record.payload, record.timestamp AS __updated_ts, COALESCE(created.timestamp, record.timestamp) AS __created_ts
+            FROM main.checkpoint_events record
+            LEFT JOIN main.checkpoint_events created ON created.tenant_id = record.tenant_id AND created.log_id = record.log_id
+                AND created.id = ${CREATED_ROW_PREFIX} || record.entity_id
+            WHERE record.tenant_id = ${context.tenantId} AND record.log_id = ${context.logId}
+              AND record.type IN (${sql.join(live, sql`, `)})
+              AND record.id = ${RECORD_ROW_PREFIX} || record.entity_id
+              AND ${onlyFinished('record', config, context)}
+        ),
+        final AS (
+            SELECT ${context.tenantId} AS tenant_id, ${context.logId} AS log_id, json_extract(finished.payload, '$.id') AS id,
+                ${sql.raw(fields)},
+                finished.__created_ts, finished.__updated_ts
+            FROM finished
+        )
+        SELECT ${sql.raw(selectCols)}
+        FROM final
+        WHERE TRUE${sql.raw(buildRequiredFilter(config.fields))}
+    `;
 }
 
 /** Reproject a bounded affected set without touching other records of the type. */

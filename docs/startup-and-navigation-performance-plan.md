@@ -1,7 +1,7 @@
 # Startup and navigation performance plan
 
 Phases 1, 2, 4 and 5 are implemented. Phase 3 covers core, Stash and Health.
-The module changes require separate releases. Phase 6 remains a design note.
+The module changes require separate releases. Phase 6 is built as finished records (see below).
 
 Date: 2026-12-13.
 
@@ -164,11 +164,21 @@ offline edits, maintenance isolation between tenants, fallback before ready and 
 Batched acknowledgement is not repeated here: deliveries 2 and 5 of the sync plan already made it one transaction and
 added `append-batch-v1`.
 
-## Phase 6: projection snapshots (design note only)
+## Phase 6: finished records in snapshots
 
-Precomputed, versioned read-model snapshots for new devices would have to match tenant, principal scope, schema
-version, module projection versions and log position, and leave pending local commands untouched. Write it up next to
-S8 of the sync plan; decide only once new-device waits are known to matter.
+Built as finished records, not as finished tables. Precomputed tables would have to match the schema version and every
+module's projection version, and would go stale with each module release, while Ledger knows neither. A finished record
+holds the newest value of every payload key, which no app version changes, and a device fills its tables from it in one
+read per table (`buildRecordProjectionSQL`). Pending local edits, records changed since the snapshot and entities that
+cannot be folded are still projected from events, in the same transaction. The page format is described in
+`packages/ledger/README.md`.
+
+On a copy of a real log (37,871 kept events, 16,076 records) an install took 0.67 s instead of 1.5 s in Node and
+downloaded 3.7 MB instead of 5.8 MB compressed; all 37 tables, the claims and the versions were identical. A full rebuild
+later on the same device took 0.30 s instead of 0.76 s. Not measured in a browser.
+
+Older events are fetched only when something reaches behind the snapshot (Log history, undo, a restore, an edit conflict),
+as before.
 
 ## Order and release
 

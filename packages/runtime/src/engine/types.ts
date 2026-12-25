@@ -1,4 +1,4 @@
-import type { CheckpointChunk } from '@hearthlog/contracts/history/checkpoint';
+import type { CheckpointChunk, CheckpointRecordChunk } from '@hearthlog/contracts/history/checkpoint';
 import type { Kysely, Transaction } from 'kysely';
 import type { Database, KeyValueStore, Scope } from '../db/types.js';
 import type { EntityProjectionConfig } from '../event/projection-builder.js';
@@ -24,6 +24,7 @@ export interface EntityRegistryAdapter {
 export interface MaterializerLedgerClient {
     getSession(): Promise<SessionResponse>;
     getCheckpointChunk(logId: string, page: number): Promise<CheckpointChunk>;
+    getCheckpointRecords?(logId: string, page: number): Promise<CheckpointRecordChunk>;
     getEventPage(logId: string, afterVersion?: number, limit?: number): Promise<StoredEvent[]>;
 }
 
