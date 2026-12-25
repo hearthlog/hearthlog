@@ -219,9 +219,12 @@ Set `LEDGER_BASE_URL` and `LEDGER_AUTH_TOKEN` in the process environment; the CL
 Use `--request-id` to retry an explicit operation and `--once` for one bounded work step.
 
 A started job is carried to completion by the application object's alarm, with no caller or open browser. Each step
-works for a few seconds, folding source events into small per-entity replay slots (source versions only). The whole job's
-slots live in one private R2 object that is read and written once per step, so a snapshot costs a handful of SQL writes
-however many records the log holds. The retained events are then written as checksummed pages. Archiving rewrites each
+works for a few seconds, folding source events into small per-entity replay slots (source versions only). A step holds the
+slots of about 8,192 records at most and writes them as one private R2 object, a run, grouped by bucket; a record is always
+in the same bucket. Once the whole log is folded, the runs are merged one bucket at a time into the entity claims and the set
+of versions to keep. Memory per step therefore does not grow with the log, and a snapshot costs a handful of SQL writes
+however many records the log holds. The retained events are then written as checksummed pages. A run that cannot be read
+back, or work left by a version that stored it differently, starts the build again. Archiving rewrites each
 archived event row once (its payload moves to R2); the archived prefix is tracked per log rather than indexed per event. A later snapshot starts from the previous one's retained facts instead of re-reading
 archived history, unless a restore/removal marker has been added since. A failing step is retried with backoff; the
 error and attempt count stay visible, and after five attempts the job stops as `failed` until it is explicitly retried
@@ -257,7 +260,7 @@ payloads into the existing portable format. A SQLite-only export returns `409 ar
 external checkpoint/archive objects are required, avoiding a misleading incomplete backup. Rollback after
 compaction needs a compatible reader or a full logical restore first.
 
-The first format bounds a single entity's replay state to about 1.5 MB and a job's work state to 64 MB and stores page descriptors in SQLite.
+The first format bounds the replay state one entity gathers in a step to about 1.5 MB and stores page descriptors in SQLite.
 Exceeding a snapshot work/metadata bound fails the job while source history stays readable. Measure maintenance
 work and storage on representative data; retained identity metadata still grows, and physical SQLite file size
 need not shrink immediately when payload space becomes reusable.

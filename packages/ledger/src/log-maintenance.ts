@@ -1,5 +1,5 @@
 import { EVENT_SCHEMAS } from '#generated/event-schemas';
-import { checkpointDigest, checkpointSelection, checkpointStateVersions, foldCheckpointEvent, newCheckpointEntityState,
+import { checkpointDigest, checkpointSelection, checkpointStateVersions, foldCheckpointEvent, mergeCheckpointEntityState, newCheckpointEntityState,
     type CheckpointChunk, type CheckpointEntityState, type CheckpointEvent, type CheckpointManifest, type CheckpointPage,
     type CheckpointSelector, type LogMaintenance, type MaintenanceJob, type CompactionPreview } from '@hearthlog/contracts/history/checkpoint';
 import { LedgerError, validationError } from './errors';
@@ -13,7 +13,10 @@ const READ_VERSIONS = 256;
 const CLAIMS_PER_PAGE = 4096;
 /** Wall time one snapshot step keeps working before it saves its state. */
 const STEP_MS = 4000;
-const MAX_WORK_BYTES = 64_000_000;
+/** Records whose replay slots are held in memory at a time, both while folding and while reading a bucket back. */
+const WORK_RECORDS = 8192;
+/** Parts of runs one step reads back, well below the subrequests one invocation may make. */
+const PART_READS = 400;
 const MAX_PAGE_BYTES = 1_500_000;
 const MAX_STATE_BYTES = 1_500_000;
 const MAX_MARKER_BYTES = 1_000_000;
@@ -27,7 +30,7 @@ const SELECTORS: readonly CheckpointSelector[] = [
     event => typeof event.payload.thumbnailRef === 'string' ? 'thumbnail:string' : null,
 ];
 type Row = Record<string, SqlStorageValue>;
-type Phase = 'seed' | 'fold' | 'pages';
+type Phase = 'seed' | 'fold' | 'claims' | 'pages';
 interface JobRow extends Row {
     id: string; log_id: string; kind: MaintenanceJob['kind']; through_version: number;
     status: MaintenanceJob['status']; cursor: number; entity_cursor: string; pages: string;
@@ -39,6 +42,16 @@ interface JobRow extends Row {
 interface LayoutRow extends Row { log_id: string; compacted_through: number; generation: number; checkpoint: string | null; }
 /** Replay slots for one entity plus the claim it held at the last source event. */
 interface WorkState { s: CheckpointEntityState; c: { currentVersion: number; logVersion: number }; }
+/**
+ * A build's work, kept in private objects. Each step adds one run: the slots of the records it folded, grouped by
+ * bucket. Runs are never rewritten, and a record is always in the same bucket, so buckets are merged one at a time.
+ */
+interface WorkIndex {
+    buckets: number;
+    runs: Array<{ key: string; parts: Array<{ bucket: number; offset: number; length: number; sha256: string }> }>;
+    /** One bit per source version the snapshot keeps, in 32-bit words; filled bucket by bucket. */
+    retained: number[];
+}
 type Marker = Pick<CheckpointEvent, 'id' | 'type' | 'version' | 'payload'>;
 type ReadEvents = (logId: string, after: number, through: number, limit: number) => Promise<CheckpointEvent[]>;
 type ReadVersions = (logId: string, versions: number[]) => Promise<CheckpointEvent[]>;
@@ -60,10 +73,10 @@ export class LogMaintenanceStore {
         return cursor.toArray();
     }
 
-    private async getObject(key: string): Promise<R2ObjectBody | null> {
+    private async getObject(key: string, range?: { offset: number; length: number }): Promise<R2ObjectBody | null> {
         this.io.r2Reads++;
-        const object = await this.bucket!.get(key);
-        this.io.r2ReadBytes += object?.size ?? 0;
+        const object = await this.bucket!.get(key, range && { range });
+        this.io.r2ReadBytes += object ? range?.length ?? object.size : 0;
         return object;
     }
 
@@ -75,7 +88,8 @@ export class LogMaintenanceStore {
     constructor(private readonly storage: DurableObjectStorage, private readonly bucket: R2Bucket | undefined,
         private readonly appId: string, private readonly readEvents: ReadEvents, private readonly readVersions: ReadVersions,
         private readonly assertWritable: () => void = () => undefined,
-        private readonly dayWriteBudget = DEFAULT_DAY_WRITE_BUDGET, private readonly dayReadBudget = 1_000_000) {}
+        private readonly dayWriteBudget = DEFAULT_DAY_WRITE_BUDGET, private readonly dayReadBudget = 1_000_000,
+        private readonly workRecords = WORK_RECORDS) {}
 
     state(logId: string, jobId?: string): LogMaintenance {
         const layout = this.layout(logId);
@@ -278,9 +292,12 @@ export class LogMaintenanceStore {
     }
 
     private async build(job: JobRow): Promise<void> {
-        if (!job.phase || !['seed', 'fold', 'pages'].includes(job.phase)) return this.reset(job);
-        if (job.phase === 'pages') return this.pages(job);
-        return this.fold(job);
+        if (!job.phase || !['seed', 'fold', 'claims', 'pages'].includes(job.phase)) return this.reset(job);
+        const index = await this.loadIndex(job);
+        if (!index) return this.lost(job);
+        if (job.phase === 'pages') return this.pages(job, index);
+        if (job.phase === 'claims') return this.claims(job, index);
+        return this.fold(job, index);
     }
 
     /** Where a new snapshot starts: from the previous one's retained facts when no later replay directive can reach behind it. */
@@ -305,57 +322,98 @@ export class LogMaintenanceStore {
             }
             return;
         }
-        const reference = workReference(job.entity_cursor);
-        if (reference) await this.deleteObject(reference.key);
+        if (!await this.deleteWork(job)) return;
         const start = this.initialBuild(job.log_id, job.through_version);
         this.assertWritable();
         this.query(`UPDATE log_maintenance_jobs SET phase = ?, cursor = ?, version_cursor = 0, entity_cursor = '', pages = '[]', markers = NULL, updated_at = ?
             WHERE id = ?`, start.phase, start.cursor, new Date().toISOString(), job.id);
     }
 
-    /**
-     * The whole job's replay slots live in one private object, read and written once per step,
-     * so SQL writes grow with steps rather than with entities. null when it was lost (the build restarts).
-     */
-    private async loadState(job: JobRow): Promise<Map<string, WorkState> | null> {
-        const reference = workReference(job.entity_cursor);
-        if (!reference) return new Map();
-        const object = await this.getObject(reference.key);
-        const value = object ? await object.text() : null;
-        if (value === null || await checkpointDigest(value) !== reference.sha256) {
-            console.warn('ledger_maintenance_state_lost', { appId: this.appId, logId: job.log_id, jobId: job.id });
-            this.assertWritable();
-            this.query("UPDATE log_maintenance_jobs SET entity_cursor = '', phase = NULL WHERE id = ?", job.id);
-            return null;
+    private workPrefix(job: JobRow): string { return `v1/${this.appId}/${job.log_id}/work/${job.id}/`; }
+
+    /** null when the index was lost, or belongs to a builder that kept its work differently. */
+    private async loadIndex(job: JobRow): Promise<WorkIndex | null> {
+        if (!job.entity_cursor) {
+            return { buckets: Math.max(1, Math.ceil(job.through_version / this.workRecords)), runs: [],
+                retained: new Array<number>((job.through_version >>> 5) + 1).fill(0) };
         }
-        return new Map(Object.entries(JSON.parse(value) as Record<string, WorkState>));
+        const reference = workReference(job.entity_cursor);
+        const value = reference && await (await this.getObject(reference.key))?.text();
+        return value && await checkpointDigest(value) === reference.sha256 ? JSON.parse(value) as WorkIndex : null;
     }
 
-    private async saveState(job: JobRow, states: Map<string, WorkState>, next: { phase: Phase; cursor: number; versionCursor: number }): Promise<void> {
-        let value = '{';
-        let first = true;
+    /** Work that cannot be read back is discarded by the next step, which starts the build again. */
+    private lost(job: JobRow): void {
+        console.warn('ledger_maintenance_state_lost', { appId: this.appId, logId: job.log_id, jobId: job.id });
+        this.assertWritable();
+        this.query("UPDATE log_maintenance_jobs SET entity_cursor = '', phase = NULL WHERE id = ?", job.id);
+    }
+
+    /** Delete a job's work objects, also those of a step that stopped before it was recorded. False when more remain. */
+    private async deleteWork(job: JobRow): Promise<boolean> {
+        this.io.r2Reads++;
+        const listed = await this.bucket!.list({ prefix: this.workPrefix(job), limit: 1000 });
+        if (listed.objects.length) {
+            this.io.r2Deletes++;
+            await this.bucket!.delete(listed.objects.map(object => object.key));
+        }
+        return !listed.truncated;
+    }
+
+    /** Add the records folded by this step as one run, so its work grows with those and not with the whole log. */
+    private async saveRun(index: WorkIndex, states: Map<string, WorkState>, key: string): Promise<void> {
+        const buckets = new Map<number, string[]>();
         for (const [entityId, state] of states) {
             const encoded = JSON.stringify(state);
             if (encoded.length > MAX_STATE_BYTES) throw new Error('Entity replay state exceeds the snapshot work budget');
-            value += `${first ? '' : ','}${JSON.stringify(entityId)}:${encoded}`;
-            first = false;
+            const bucket = bucketOf(entityId, index.buckets), entry = `${JSON.stringify(entityId)}:${encoded}`;
+            const entries = buckets.get(bucket);
+            if (entries) entries.push(entry); else buckets.set(bucket, [entry]);
         }
-        value += '}';
-        if (value.length > MAX_WORK_BYTES) throw new Error('Snapshot work state exceeds the snapshot work budget');
-        const key = `v1/${this.appId}/${job.log_id}/work/${job.id}/${next.phase}-${next.cursor}-${next.versionCursor}.json`;
-        const sha256 = await this.put(key, value);
+        const parts: WorkIndex['runs'][number]['parts'] = [], values: string[] = [];
+        let offset = 0;
+        for (const [bucket, entries] of buckets) {
+            const value = `{${entries.join(',')}}`, length = new TextEncoder().encode(value).byteLength;
+            parts.push({ bucket, offset, length, sha256: await checkpointDigest(value) });
+            values.push(value); offset += length;
+        }
+        await this.put(key, values.join(''));
+        index.runs.push({ key, parts });
+    }
+
+    /** The slots of one bucket's records, merged in source order; null when a run is missing or damaged. */
+    private async loadBucket(index: WorkIndex, bucket: number): Promise<Map<string, WorkState> | null> {
+        const states = new Map<string, WorkState>();
+        for (const run of index.runs) {
+            const part = run.parts.find(part => part.bucket === bucket);
+            if (!part) continue;
+            const value = await (await this.getObject(run.key, { offset: part.offset, length: part.length }))?.text();
+            if (value === undefined || await checkpointDigest(value) !== part.sha256) return null;
+            for (const [entityId, later] of Object.entries(JSON.parse(value) as Record<string, WorkState>)) {
+                const state = states.get(entityId);
+                if (!state) { states.set(entityId, later); continue; }
+                mergeCheckpointEntityState(state.s, later.s);
+                if (later.c.logVersion > state.c.logVersion) state.c = later.c;
+            }
+        }
+        return states;
+    }
+
+    private async saveIndex(job: JobRow, index: WorkIndex, next: { phase: Phase; cursor: number; versionCursor: number }, pages?: CheckpointPage[]): Promise<void> {
+        const key = `${this.workPrefix(job)}${next.phase}-${next.cursor}-${next.versionCursor}.json`;
+        const sha256 = await this.put(key, JSON.stringify(index));
         this.assertWritable();
-        this.query('UPDATE log_maintenance_jobs SET phase = ?, cursor = ?, version_cursor = ?, entity_cursor = ?, updated_at = ? WHERE id = ?',
-            next.phase, next.cursor, next.versionCursor, `${key}#${sha256}`, new Date().toISOString(), job.id);
+        this.query('UPDATE log_maintenance_jobs SET phase = ?, cursor = ?, version_cursor = ?, entity_cursor = ?, pages = ?, updated_at = ? WHERE id = ?',
+            next.phase, next.cursor, next.versionCursor, `${key}#${sha256}#runs`, pages ? JSON.stringify(pages) : job.pages, new Date().toISOString(), job.id);
         const previous = workReference(job.entity_cursor);
         if (previous && previous.key !== key) await this.deleteObject(previous.key);
     }
 
     /** Seed from the previous snapshot, then fold source events, for as long as one step allows. */
-    private async fold(job: JobRow): Promise<void> {
-        const states = await this.loadState(job);
-        if (!states) return;
+    private async fold(job: JobRow, index: WorkIndex): Promise<void> {
         const started = Date.now();
+        const states = new Map<string, WorkState>();
+        const working = () => states.size < this.workRecords && Date.now() - started < STEP_MS;
         const work = (entityId: string): WorkState => {
             let state = states.get(entityId);
             if (!state) { state = { s: newCheckpointEntityState(), c: { currentVersion: 0, logVersion: 0 } }; states.set(entityId, state); }
@@ -366,7 +424,7 @@ export class LogMaintenanceStore {
             const layout = this.layout(job.log_id);
             const checkpoint = layout.checkpoint ? JSON.parse(layout.checkpoint) as CheckpointManifest : null;
             if (!checkpoint || checkpoint.throughVersion !== job.cursor) throw new Error('The previous snapshot changed while seeding');
-            while (versionCursor < checkpoint.pages.length && Date.now() - started < STEP_MS) {
+            while (versionCursor < checkpoint.pages.length && working()) {
                 const chunk = await this.chunk(job.log_id, versionCursor);
                 for (const event of [...chunk.events].sort((a, b) => a.version - b.version)) foldCheckpointEvent(work(event.entityId).s, event, SELECTORS, standardTypes);
                 for (const claim of chunk.claims) work(claim.entityId).c = { currentVersion: claim.currentVersion, logVersion: claim.logVersion };
@@ -376,7 +434,7 @@ export class LogMaintenanceStore {
         }
         if (phase === 'fold') {
             const selected = cursor < job.through_version ? this.selection(job) : () => true;
-            while (cursor < job.through_version && Date.now() - started < STEP_MS) {
+            while (cursor < job.through_version && working()) {
                 const events = await this.readEvents(job.log_id, cursor, job.through_version, FOLD_EVENTS);
                 if (!events.length || events[0]!.version !== cursor + 1 || events[events.length - 1]!.version - events[0]!.version !== events.length - 1) {
                     throw new Error('Snapshot source contains a gap');
@@ -388,56 +446,67 @@ export class LogMaintenanceStore {
                 }
                 cursor = events[events.length - 1]!.version;
             }
-            if (cursor >= job.through_version) { phase = 'pages'; versionCursor = 0; }
+            if (cursor >= job.through_version) { phase = 'claims'; versionCursor = 0; }
         }
-        await this.saveState(job, states, { phase, cursor, versionCursor });
+        if (states.size) await this.saveRun(index, states, `${this.workPrefix(job)}run-${job.phase}-${job.cursor}-${job.version_cursor}.json`);
+        await this.saveIndex(job, index, { phase, cursor, versionCursor });
     }
 
-    /** Write claim pages and the retained source events in version order, then publish the manifest. */
-    private async pages(job: JobRow): Promise<void> {
-        const states = await this.loadState(job);
-        if (!states) return;
+    /** Merge the runs bucket by bucket: write each record's claim and mark the source versions it keeps. */
+    private async claims(job: JobRow, index: WorkIndex): Promise<void> {
         const started = Date.now();
         const pages = JSON.parse(job.pages) as CheckpointPage[];
-        const pageKey = () => `v1/${this.appId}/${job.log_id}/snapshots/${job.id}/${pages.length}.json`;
-        const write = async (chunk: CheckpointChunk) => {
-            const value = JSON.stringify(chunk);
-            const key = pageKey();
-            pages.push({ key, sha256: await this.put(key, value), count: chunk.events.length, bytes: new TextEncoder().encode(value).byteLength });
-        };
-        if (!pages.length && job.version_cursor === 0) {
-            const claims = [...states].filter(([, state]) => state.c.logVersion > 0).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-                .map(([entityId, state]) => ({ entityId, currentVersion: state.c.currentVersion, logVersion: state.c.logVersion }));
-            for (let offset = 0; offset < claims.length; offset += CLAIMS_PER_PAGE) await write({ events: [], claims: claims.slice(offset, offset + CLAIMS_PER_PAGE) });
-        }
-        const retained = new Set<number>();
-        for (const state of states.values()) for (const version of checkpointStateVersions(state.s)) retained.add(version);
-        const versions = [...retained].filter(version => version > job.version_cursor).sort((a, b) => a - b);
+        let bucket = job.version_cursor, reads = 0;
+        let claims: CheckpointChunk['claims'] = [];
+        do {
+            const states = await this.loadBucket(index, bucket);
+            if (!states) return this.lost(job);
+            reads += index.runs.length;
+            for (const [entityId, state] of states) {
+                if (state.c.logVersion > 0) claims.push({ entityId, currentVersion: state.c.currentVersion, logVersion: state.c.logVersion });
+                for (const version of checkpointStateVersions(state.s)) index.retained[version >>> 5] = (index.retained[version >>> 5] ?? 0) | 1 << (version & 31);
+            }
+            for (; claims.length >= CLAIMS_PER_PAGE; claims = claims.slice(CLAIMS_PER_PAGE)) await this.writePage(job, pages, { events: [], claims: claims.slice(0, CLAIMS_PER_PAGE) });
+            bucket++;
+        } while (bucket < index.buckets && Date.now() - started < STEP_MS && reads + index.runs.length <= PART_READS);
+        if (claims.length) await this.writePage(job, pages, { events: [], claims });
+        await this.saveIndex(job, index, bucket < index.buckets ? { phase: 'claims', cursor: job.cursor, versionCursor: bucket } : { phase: 'pages', cursor: job.cursor, versionCursor: 0 }, pages);
+    }
+
+    private async writePage(job: JobRow, pages: CheckpointPage[], chunk: CheckpointChunk): Promise<void> {
+        const value = JSON.stringify(chunk);
+        const key = `v1/${this.appId}/${job.log_id}/snapshots/${job.id}/${pages.length}.json`;
+        pages.push({ key, sha256: await this.put(key, value), count: chunk.events.length, bytes: new TextEncoder().encode(value).byteLength });
+    }
+
+    /** Write the retained source events in version order, then publish the manifest. */
+    private async pages(job: JobRow, index: WorkIndex): Promise<void> {
+        const started = Date.now();
+        const pages = JSON.parse(job.pages) as CheckpointPage[];
         let versionCursor = job.version_cursor;
         let chunk: CheckpointChunk = { events: [], claims: [] };
         let bytes = 2;
-        let offset = 0;
-        while (offset < versions.length && Date.now() - started < STEP_MS) {
-            const wanted = versions.slice(offset, offset + READ_VERSIONS);
+        let wanted = retainedAfter(index.retained, versionCursor);
+        while (wanted.length && Date.now() - started < STEP_MS) {
             const events = await this.readVersions(job.log_id, wanted);
             if (events.length !== wanted.length || events.some((event, index) => event.version !== wanted[index])) throw new Error('Snapshot source is missing retained events');
             for (const event of events) {
                 const size = new TextEncoder().encode(JSON.stringify(event)).byteLength + 1;
                 if (chunk.events.length && bytes + size >= MAX_PAGE_BYTES) {
-                    await write(chunk);
+                    await this.writePage(job, pages, chunk);
                     versionCursor = chunk.events[chunk.events.length - 1]!.version;
                     chunk = { events: [], claims: [] }; bytes = 2;
                 }
                 chunk.events.push(event); bytes += size;
             }
-            offset += wanted.length;
+            wanted = retainedAfter(index.retained, wanted[wanted.length - 1]!);
         }
         if (chunk.events.length) {
-            await write(chunk);
+            await this.writePage(job, pages, chunk);
             versionCursor = chunk.events[chunk.events.length - 1]!.version;
         }
         this.assertWritable();
-        if (offset < versions.length) {
+        if (wanted.length) {
             this.query('UPDATE log_maintenance_jobs SET version_cursor = ?, pages = ?, updated_at = ? WHERE id = ?',
                 versionCursor, JSON.stringify(pages), new Date().toISOString(), job.id);
             return;
@@ -456,8 +525,7 @@ export class LogMaintenanceStore {
     }
 
     private async clean(job: JobRow): Promise<void> {
-        const reference = workReference(job.entity_cursor);
-        if (reference) await this.deleteObject(reference.key);
+        if (!await this.deleteWork(job)) return;
         this.assertWritable();
         this.query("UPDATE log_maintenance_jobs SET status = 'complete', entity_cursor = '', updated_at = ? WHERE id = ?", new Date().toISOString(), job.id);
     }
@@ -522,10 +590,29 @@ export class LogMaintenanceStore {
     }
 }
 
-/** The job's current work-state object, stored as `key#sha256` in the job row. */
+/**
+ * The job's current work index, stored as `key#sha256#runs` in the job row. A builder that kept all slots in one object
+ * stored `key#sha256`; each of the two finds nothing under the other's reference and starts the build again.
+ */
 function workReference(value: string): { key: string; sha256: string } | null {
-    const separator = value.lastIndexOf('#');
-    return separator > 0 ? { key: value.slice(0, separator), sha256: value.slice(separator + 1) } : null;
+    const match = /^([^#]+)#([a-f0-9]{64})#runs$/.exec(value);
+    return match && { key: match[1]!, sha256: match[2]! };
+}
+/** The bucket a record always belongs to (FNV-1a). */
+function bucketOf(entityId: string, buckets: number): number {
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < entityId.length; index++) hash = Math.imul(hash ^ entityId.charCodeAt(index), 0x01000193);
+    return (hash >>> 0) % buckets;
+}
+/** The next retained source versions after `after`, ascending, at most one read's worth. */
+function retainedAfter(retained: readonly number[], after: number): number[] {
+    const versions: number[] = [];
+    for (let version = after + 1; version < retained.length * 32 && versions.length < READ_VERSIONS; version++) {
+        const word = retained[version >>> 5]!;
+        if (!word) version |= 31;
+        else if (word >>> (version & 31) & 1) versions.push(version);
+    }
+    return versions;
 }
 function day(): string { return new Date().toISOString().slice(0, 10); }
 /** Start of the UTC day after `dayValue` (YYYY-MM-DD). */

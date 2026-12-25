@@ -146,6 +146,17 @@ export function foldCheckpointEvent(
     }
 }
 
+/** Add the slots of a later stretch of the same log, folded on its own; equal to folding both stretches in one go. */
+export function mergeCheckpointEntityState(state: CheckpointEntityState, later: CheckpointEntityState): void {
+    if (later.earliest && (!state.earliest || later.earliest.t < state.earliest.t)) state.earliest = later.earliest;
+    if (later.latest && (!state.latest || later.latest.ev > state.latest.ev)) state.latest = later.latest;
+    for (const version of later.keep) state.keep.push(version);
+    for (const [key, slot] of Object.entries(later.slots)) {
+        const previous = state.slots[key];
+        if (!previous || slot.ev > previous.ev) state.slots[key] = slot;
+    }
+}
+
 /** The distinct source versions an entity's snapshot must retain, ascending. */
 export function checkpointStateVersions(state: CheckpointEntityState): number[] {
     const versions = new Set<number>(state.keep);

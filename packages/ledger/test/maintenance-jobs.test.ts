@@ -2,7 +2,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { describe, expect, it } from "vitest";
 import { buildCheckpointEvents, type CheckpointEvent } from "@hearthlog/contracts/history/checkpoint";
 import { verifyAccess } from "../src/auth";
-import { MAX_ATTEMPTS } from "../src/log-maintenance";
+import { MAX_ATTEMPTS, type LogMaintenanceStore } from "../src/log-maintenance";
 import type { RpcResult, RpcSuccess } from "../src/rpc";
 
 async function provision(label: string, autoSnapshots = false) {
@@ -37,6 +37,33 @@ async function seedLog(label: string, entities: number, edits: number, autoSnaps
     };
     for (let round = 0; round < edits; round++) await editAll(round);
     return { app, stub, logId, editAll };
+}
+
+/** The published snapshot beside what a full replay of the whole history keeps. */
+async function compareSnapshot(access: Awaited<ReturnType<typeof provision>>["claims"], stub: ReturnType<typeof env.LEDGER_APP.getByName>, logId: string) {
+    const state = await stub.logMaintenance(access, logId);
+    expectSuccess(state);
+    const manifest = state.body.checkpoint!;
+    const versions: number[] = [];
+    const claims = new Map<string, unknown>();
+    for (let index = 0; index < manifest.pages.length; index++) {
+        const chunk = await stub.checkpointChunk(access, logId, index);
+        expectSuccess(chunk);
+        versions.push(...chunk.body.events.map(event => event.version));
+        for (const { entityId, ...claim } of chunk.body.claims) {
+            expect(claims.has(entityId)).toBe(false);
+            claims.set(entityId, claim);
+        }
+    }
+    const history: CheckpointEvent[] = [];
+    while (history.length < manifest.throughVersion) {
+        const page = await stub.listEvents(access, logId, history.length, 512, 2);
+        expectSuccess(page);
+        history.push(...(page.body.events as unknown as CheckpointEvent[]));
+    }
+    const expected = { versions: buildCheckpointEvents(history, manifest.throughVersion).map(event => event.version),
+        claims: new Map(history.map(event => [event.entityId, { currentVersion: event.entityVersion, logVersion: event.version }])) };
+    return { versions, claims, expected };
 }
 
 async function alarmsUntilDone(stub: ReturnType<typeof env.LEDGER_APP.getByName>, state: () => Promise<{ status?: string } | null | undefined>, limit = 200) {
@@ -151,7 +178,7 @@ describe("server-driven log maintenance", () => {
         await runInDurableObject(stub, (instance) => {
             const app = instance as unknown as { env: any };
             const real = app.env.LEDGER_ARCHIVE;
-            app.env = { ...app.env, LEDGER_ARCHIVE: { get: (key: string) => real.get(key), delete: (key: string) => real.delete(key),
+            app.env = { ...app.env, LEDGER_ARCHIVE: { get: (...args: unknown[]) => real.get(...args), delete: (...args: unknown[]) => real.delete(...args), list: (...args: unknown[]) => real.list(...args),
                 put: (...args: unknown[]) => (globalThis as any).failArchive ? Promise.reject(new Error("injected archive outage")) : real.put(...args) } };
         });
         (globalThis as any).failArchive = true;
@@ -204,29 +231,63 @@ describe("server-driven log maintenance", () => {
             "SELECT phase FROM log_maintenance_jobs WHERE kind = 'snapshot' ORDER BY rowid DESC LIMIT 1").one().phase);
         expect(phase).toBe("pages");
 
-        const state = await stub.logMaintenance(app.claims, logId);
-        expectSuccess(state);
-        const manifest = state.body.checkpoint!;
-        const snapshotEvents: CheckpointEvent[] = [];
-        const claims: unknown[] = [];
-        for (let index = 0; index < manifest.pages.length; index++) {
-            const chunk = await stub.checkpointChunk(app.claims, logId, index);
-            expectSuccess(chunk);
-            snapshotEvents.push(...(chunk.body.events as unknown as CheckpointEvent[]));
-            claims.push(...chunk.body.claims);
-        }
-        const all = await stub.listEvents(app.claims, logId, 0, 512, 2);
-        expectSuccess(all);
-        const history: CheckpointEvent[] = [];
-        for (let after = 0; ;) {
-            const page = await stub.listEvents(app.claims, logId, after, 512, 2);
-            expectSuccess(page);
-            if (!page.body.events.length) break;
-            history.push(...(page.body.events as unknown as CheckpointEvent[]));
-            after = page.body.events.at(-1)!.version;
-        }
-        const expected = buildCheckpointEvents(history, manifest.throughVersion).map(event => event.version);
-        expect(snapshotEvents.map(event => event.version).sort((a, b) => a - b)).toEqual(expected);
+        const { versions, claims, expected } = await compareSnapshot(app.claims, stub, logId);
+        expect(versions).toEqual(expected.versions);
+        expect(claims).toEqual(expected.claims);
         expect(claims).toHaveLength(6);
+    });
+
+    it("builds a snapshot from several runs and buckets, and starts again when its work is lost or from an earlier builder", async () => {
+        const { app, stub, logId, editAll } = await seedLog("runs", 40, 40); // 1,600 events: four reads
+        // Stepped here rather than by alarms, holding as many records at a time as this log has: every read ends a run.
+        const maintenance = <T>(run: (store: LogMaintenanceStore) => T) => runInDurableObject(stub, instance =>
+            run(Object.assign((instance as unknown as { maintenance(): LogMaintenanceStore }).maintenance(), { workRecords: 40 })));
+        const work = async () => (await env.LEDGER_ARCHIVE.list({ prefix: `v1/${app.appId}/${logId}/work/` })).objects.map(object => object.key);
+        const row = () => runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<{ status: string; phase: string | null; cursor: number; entity_cursor: string }>(
+            "SELECT status, phase, cursor, entity_cursor FROM log_maintenance_jobs ORDER BY rowid DESC LIMIT 1").one());
+        const steps: string[] = [];
+        const until = async (done: (job: Awaited<ReturnType<typeof row>>) => boolean) => {
+            for (let guard = 0; guard < 60; guard++) {
+                const job = await row();
+                if (done(job)) return;
+                steps.push(`${job.phase} ${job.cursor}`);
+                await maintenance(store => store.step(logId, id));
+            }
+            throw new Error("maintenance did not get there");
+        };
+        let id = "";
+        const start = async () => { steps.length = 0; id = crypto.randomUUID(); await maintenance(store => { store.start(logId, id, "snapshot"); }); };
+        const verify = async () => {
+            await until(job => job.status === "complete");
+            expect(await work()).toEqual([]);
+            const { versions, claims, expected } = await compareSnapshot(app.claims, stub, logId);
+            expect(versions).toEqual(expected.versions);
+            expect(claims).toEqual(expected.claims);
+        };
+
+        await start();
+        await until(job => job.phase === "claims");
+        expect((await work()).filter(key => key.includes("/run-"))).toHaveLength(4);
+        await verify();
+        expect(steps.filter(step => step.startsWith("fold"))).toEqual(["fold 0", "fold 512", "fold 1024", "fold 1536"]);
+
+        // Seeded from that snapshot, with a run missing by the time the runs are merged.
+        await editAll(41);
+        await start();
+        await until(job => job.phase === "claims");
+        await env.LEDGER_ARCHIVE.delete((await work()).filter(key => key.includes("/run-")));
+        await verify();
+        expect(steps).toContain("null 1640");
+
+        // An earlier version kept all the work in one object, referenced as `key#sha256`.
+        await editAll(42);
+        await start();
+        const key = `v1/${app.appId}/${logId}/work/earlier/fold-1640-0.json`;
+        await env.LEDGER_ARCHIVE.put(key, "{}");
+        await runInDurableObject(stub, (_instance, state) => { state.storage.sql.exec(
+            "UPDATE log_maintenance_jobs SET phase = 'pages', cursor = 1680, entity_cursor = ? WHERE status = 'building'", `${key}#${"0".repeat(64)}`); });
+        await until(job => job.phase === null);
+        await env.LEDGER_ARCHIVE.delete(key);
+        await verify();
     });
 });
