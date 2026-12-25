@@ -450,6 +450,28 @@ describe('real local persistence and sync convergence', () => {
             expect(row(a)).toEqual({ title: 'Mine', notes: '20' });
         });
 
+        it('recomputes only the rejected or merged records, leaving the rest of the read model alone', async () => {
+            const { LedgerServiceError } = await import('../ledger/errors.js');
+            const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+            const { projectEntityById } = await import('../event/handlers.js');
+            const { a, sync } = await conflictWith({ title: 'Mine' }, { payload: { id: 'ce-1', notes: '20' } });
+            state.rebuilds = 0;
+            state.events.push({ ...event(1), id: 'other', entityId: 'calendar_event:ce-9', version: state.events.length + 1,
+                payload: { id: 'ce-9', title: 'Other', eventDate: '2026-10-12' } });
+            await sync();
+            a.sqlite.exec("UPDATE calendar_events SET title = 'untouched' WHERE id = 'ce-9'");
+
+            await commitLocalEventBatch({ database: a.database, context: state.context,
+                events: [{ id: 'bad-edit', type: 'CALENDAR_EVENT_UPDATED', timestamp: 20, payload: { id: 'ce-1', title: 'Bad' } } as never],
+                submissionId: 'bad-edit', projectEntity: projectEntityById });
+            expect(row(a)).toEqual({ title: 'Bad', notes: '20' });
+            state.appendError = new LedgerServiceError('Invalid', 422, undefined, 'invalid_event_envelope');
+            await sync();
+            expect(row(a)).toEqual({ title: 'Mine', notes: '20' });
+            expect(a.sqlite.prepare("SELECT title FROM calendar_events WHERE id = 'ce-9'").get()).toEqual({ title: 'untouched' });
+            expect(state.rebuilds).toBe(0);
+        });
+
         it('parks a clash on one field with both values and sends nothing', async () => {
             const { a } = await conflictWith({ notes: '50', title: 'Mine' }, { payload: { id: 'ce-1', notes: '20' } });
             const { getSyncIssues } = await import('./sync-issues.js');

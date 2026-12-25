@@ -9,6 +9,7 @@ import {
     clearProjectionsWith,
     ingestStoredEventsWith,
     replaceAllStoredEventsWith,
+    reprojectLocalBatchWith,
     SERVER_BATCH_ID,
 } from '../engine/ingest.js';
 import type { IngestOptions } from '../engine/types.js';
@@ -85,6 +86,16 @@ export async function projectEntityById(
     await projector({ payload: { id: uuid } }, tx, entityId, context);
 
     timer.stop({ entityId });
+}
+
+/** Recompute the records of one local batch; null when only a rebuild can settle it. */
+export async function reprojectLocalBatch(
+    batchId: string,
+    tx: Transaction<Database>,
+    context: Pick<ActiveContext, 'tenantId' | 'logId'>,
+): Promise<string[] | null> {
+    const deps = browserDeps();
+    return reprojectLocalBatchWith(deps.registry, batchId, tx, context, deps.log);
 }
 
 export async function applyMetaEvents(events: Array<{ type: string; payload: unknown }>): Promise<void> {

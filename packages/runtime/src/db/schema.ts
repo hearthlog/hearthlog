@@ -531,7 +531,12 @@ async function reconcileEntityScope(
     approvedTables: ReadonlySet<string>,
 ): Promise<void> {
     await database.transaction().execute(async tx => {
-        await tx.deleteFrom('schema_meta').where('key', 'like', 'projection-fingerprint:%').execute();
+        const existing = await sql<{ name: string }>`SELECT name FROM sqlite_master WHERE type = 'table'`.execute(tx);
+        const names = new Set(existing.rows.map((row) => row.name));
+        // A table created here starts empty and has to be filled; one that only lacked an index keeps its rows.
+        if ([...approvedTables].some((table) => !names.has(table))) {
+            await tx.deleteFrom('schema_meta').where('key', 'like', 'projection-fingerprint:%').execute();
+        }
         for (const tableName of ENTITY_TABLE_NAMES) {
             if (!approvedTables.has(tableName)) await sql.raw(`DROP TABLE IF EXISTS "${tableName}"`).execute(tx);
         }

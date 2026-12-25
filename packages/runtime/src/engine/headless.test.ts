@@ -238,6 +238,48 @@ it('rebuilds the second log on cold start after a module projection upgrade in t
     }
 });
 
+it('refills only the updated module, and everything when the log was not current', async () => {
+    const { vi } = await import('vitest');
+    const modules = await import('../db/module-projections.js');
+    const { nodeDb, deps } = createHarness({ file: true, dynamicEntities: false });
+    const scope = { tenantId: 't1', logId: 'only' };
+    let updated = ['calendar_events'];
+    let version = 1;
+    const versions = vi.spyOn(modules, 'currentProjections').mockImplementation(() => [{ module: 'test', version }]);
+    const tables = vi.spyOn(modules, 'moduleTables').mockImplementation((stale) => stale.length ? updated : []);
+    const titles = () => nodeDb.sqlite.prepare('SELECT title FROM calendar_events').all();
+    const spoil = () => nodeDb.sqlite.exec("UPDATE calendar_events SET title = 'untouched'");
+    try {
+        await rebuildIfSchemaChangedWith(deps, scope);
+        await ingestStoredEventsWith(deps, scope, [{
+            id: 'e1', version: 1, entityId: 'calendar_event:cal-1', entityVersion: 1,
+            type: 'CALENDAR_EVENT_ADDED', timestamp: 1000,
+            payload: { id: 'cal-1', title: 'Dentist', eventDate: '2026-12-05' },
+        }]);
+
+        spoil(); version = 2;
+        expect(await rebuildIfSchemaChangedWith(deps, scope)).toBe(true);
+        expect(titles()).toEqual([{ title: 'Dentist' }]);
+
+        // Another module's update leaves this table, and the recorded versions, as they are.
+        spoil(); version = 3; updated = [];
+        expect(await rebuildIfSchemaChangedWith(deps, scope)).toBe(true);
+        expect(titles()).toEqual([{ title: 'untouched' }]);
+        expect(nodeDb.sqlite.prepare('SELECT current_version FROM entity_versions').all()).toEqual([{ current_version: 1 }]);
+        expect(await rebuildIfSchemaChangedWith(deps, scope)).toBe(false);
+
+        // A log whose projections were already behind gets the whole rebuild.
+        version = 4;
+        nodeDb.sqlite.exec('UPDATE log_sync_state SET projected_head_version = 0');
+        await rebuildIfSchemaChangedWith(deps, scope);
+        expect(titles()).toEqual([{ title: 'Dentist' }]);
+    } finally {
+        versions.mockRestore();
+        tables.mockRestore();
+        await nodeDb.close();
+    }
+});
+
 it('migrates a v43 outbox without changing existing request bodies', async () => {
     const { nodeDb, deps } = createHarness({ file: true });
     const scope = { tenantId: 't1', logId: 'pending' };

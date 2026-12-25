@@ -812,6 +812,14 @@ async function findBatchClashes(context: ActiveContext, operation: DurableOperat
     return clashes;
 }
 
+/** Show the records a local batch's change recomputed; without them (`null`) the whole read model is rebuilt. */
+async function refreshAfterBatchChange(reprojected: string[] | null): Promise<void> {
+    if (!reprojected) return rebuildReadModel();
+    markRefresh(reprojected);
+    scheduleRealtimeInvalidation();
+    announceChange('ingest', reprojected);
+}
+
 /**
  * Send one operation, or apply the answer a batched append already got for it (`answer`), with the same handling
  * either way.
@@ -869,8 +877,7 @@ async function executeOperation(context: ActiveContext, operation: DurableOperat
                 return 'continue';
             }
             // Different fields, or the same values: send the batch again on top.
-            await supersedeOperation(operation);
-            await rebuildReadModel();
+            await refreshAfterBatchChange(await supersedeOperation(operation));
             await prepareNextOperation(operation.rebaseCount + 1);
             return 'continue';
         }
@@ -900,8 +907,7 @@ async function executeOperation(context: ActiveContext, operation: DurableOperat
             throw error;
         }
         if (error instanceof LedgerServiceError && [400, 422].includes(error.statusCode ?? 0)) {
-            await rejectBatch(operation, error.code ?? 'invalid_event_envelope', message);
-            await rebuildReadModel();
+            await refreshAfterBatchChange(await rejectBatch(operation, error.code ?? 'invalid_event_envelope', message));
             return 'continue';
         }
         // Ledger being unreachable never needs a person; any other answer

@@ -9,6 +9,7 @@ import {
 import { computeRetryDeadline } from './sync-coordinator.js';
 import { describeClashes, type EntityClash, type EntityEdit } from './conflict-merge.js';
 import { forgetProjectionsWith } from '../engine/rebuild.js';
+import { reprojectLocalBatch } from '../event/handlers.js';
 import { indexActions, indexBatchActions, markHistoryIndexStale } from '../history/action-index.js';
 
 export { hashRequest, MAX_BATCH_SIZE, prepareAppendRequest } from './outbox-request.js';
@@ -381,11 +382,12 @@ export async function getNextRetryAt(): Promise<Date | null> {
     return row?.next_retry_at ? new Date(row.next_retry_at) : null;
 }
 
-export async function supersedeOperation(operation: DurableOperation): Promise<void> {
+/** Returns the event types whose records were recomputed, or null when the caller has to rebuild. */
+export async function supersedeOperation(operation: DurableOperation): Promise<string[] | null> {
     const context = await requireActiveContext();
     // Both rows move together: a superseded operation always leaves its batch
     // conflicted, ready for one rebased operation.
-    await db.transaction().execute(async (tx) => {
+    return db.transaction().execute(async (tx) => {
         await tx.updateTable('outbox_operations').set({
             status: 'superseded',
             next_retry_at: null,
@@ -398,12 +400,14 @@ export async function supersedeOperation(operation: DurableOperation): Promise<v
             .where('tenant_id', '=', context.tenantId)
             .where('log_id', '=', context.logId)
             .where('id', '=', operation.batchId).execute();
+        return reprojectLocalBatch(operation.batchId, tx, context);
     });
 }
 
-export async function rejectBatch(operation: DurableOperation, code: string, message: string): Promise<void> {
+/** Returns the event types whose records were recomputed, or null when the caller has to rebuild. */
+export async function rejectBatch(operation: DurableOperation, code: string, message: string): Promise<string[] | null> {
     const context = await requireActiveContext();
-    await db.transaction().execute(async (tx) => {
+    return db.transaction().execute(async (tx) => {
         await tx.updateTable('raw_events').set({
             sync_state: 'rejected',
             projection_state: 'excluded',
@@ -413,7 +417,9 @@ export async function rejectBatch(operation: DurableOperation, code: string, mes
           .where('log_id', '=', context.logId)
           .where('local_batch_id', '=', operation.batchId).execute();
         await indexBatchActions((query) => query.execute(tx), context, operation.batchId);
-        await forgetProjectionsWith({ db: tx }, context);
+        const reprojected = await reprojectLocalBatch(operation.batchId, tx, context);
+        // Until that rebuild has run, the next start must not trust the records as they are.
+        if (!reprojected) await forgetProjectionsWith({ db: tx }, context);
         await tx.updateTable('local_batches').set({ status: 'rejected', updated_at: new Date().toISOString() })
             .where('tenant_id', '=', context.tenantId)
             .where('log_id', '=', context.logId)
@@ -430,6 +436,7 @@ export async function rejectBatch(operation: DurableOperation, code: string, mes
             id: crypto.randomUUID(), tenant_id: context.tenantId, log_id: context.logId,
             batch_id: operation.batchId, action: 'rejected', details: JSON.stringify({ code, message }),
         }).execute();
+        return reprojected;
     });
 }
 
