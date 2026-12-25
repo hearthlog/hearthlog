@@ -12,6 +12,7 @@ import { getEntityDDLForTables } from '#generated/schema';
 import { moduleTables } from './module-projections.js';
 import { MODULE_PROJECTIONS } from '#generated/modules';
 import { SCHEMA_VERSION } from './schema-version.js';
+import { lastLocalSequence, pendingDdlEvents } from './event-reads.js';
 import { CORE_TABLE_DDLS, SCHEMA_META_DDL, SUPPORT_SCHEMA_FINGERPRINT } from './schema.js';
 
 interface KyselySqliteStatement {
@@ -237,6 +238,21 @@ function createCurrentFixture(): { database: Kysely<Database>; sqlite: DatabaseS
     for (const ddl of CORE_TABLE_DDLS) sqlite.exec(ddl);
     return { database: createKyselyDatabase(sqlite), sqlite };
 }
+
+describe('reads on every save and start', () => {
+    it('use an index instead of walking the log', async () => {
+        const { database, sqlite } = createCurrentFixture();
+        openDatabases.push(database);
+        await ensureCoreSchema(context, database, new Set(['calendar_events']));
+        const plan = (query: { sql: string; parameters: readonly unknown[] }) => sqlite.prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
+            .all(...query.parameters as SQLInputValue[]).map((row) => String(row.detail)).join('\n');
+
+        expect(plan(lastLocalSequence(database, context).compile())).toContain('idx_raw_events_scope_sequence');
+        const pending = plan(pendingDdlEvents(database, context).compile());
+        expect(pending).toContain('idx_raw_events_pending_ddl');
+        expect(pending).not.toContain('TEMP B-TREE');
+    });
+});
 
 describe('support schema fast path', () => {
     const coreApproved = new Set<string>();

@@ -1,4 +1,5 @@
 import { db, requireActiveContext } from '../db/index.js';
+import { pendingDdlEvents } from '../db/event-reads.js';
 import { indexActions } from '../history/action-index.js';
 import {
     applyMetaEvents,
@@ -162,13 +163,7 @@ async function applyPendingDdlEvents(
 
 export async function retryPendingCommandProjections(): Promise<number> {
     const context = await requireActiveContext();
-    const rows = await db.selectFrom('raw_events')
-        .select(['id', 'type', 'timestamp', 'payload'])
-        .where('tenant_id', '=', context.tenantId)
-        .where('log_id', '=', context.logId)
-        .where('projection_state', '=', 'pending_ddl')
-        .orderBy('local_sequence', 'asc')
-        .execute();
+    const rows = await pendingDdlEvents(db, context).execute();
     let completed = 0;
 
     for (const row of rows) {

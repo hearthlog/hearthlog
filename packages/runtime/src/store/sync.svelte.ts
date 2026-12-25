@@ -568,13 +568,6 @@ const ADOPT_MIN_SURPLUS = 256;
 /** A download at least this large refreshes the query planner's statistics afterwards. */
 const LARGE_DOWNLOAD_EVENTS = 2_048;
 
-async function coveredSurplus(context: { tenantId: string; logId: string }, through: number): Promise<number> {
-    const row = await db.selectFrom('raw_events').select(eb => eb.fn.countAll<number>().as('count'))
-        .where('tenant_id', '=', context.tenantId).where('log_id', '=', context.logId)
-        .where('sync_state', '=', 'synced').where('log_version', '<=', through).executeTakeFirst();
-    return Number(row?.count ?? 0);
-}
-
 /**
  * Local replay directives the baseline cannot stand in for: one still waiting to upload, or one accepted after the
  * snapshot that reaches back into history the snapshot folds away. Directives the snapshot already includes do not
@@ -640,10 +633,12 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         if (due) await recordMaintenanceCheck(context);
         let installedBaseline = false;
         const checkpoint = maintenance?.checkpoint;
+        const baseline = checkpoint ? await baselineVersion(context) : 0;
         // Adopt a newer snapshot even when this device is already caught up, so its accepted prefix shrinks to the
         // snapshot. A device that is merely ahead only does so when that saves real work.
-        if (checkpoint && await baselineVersion(context) < checkpoint.throughVersion
-            && (cursor < checkpoint.throughVersion || await coveredSurplus(context, checkpoint.throughVersion) > checkpoint.eventCount + ADOPT_MIN_SURPLUS)
+        // Accepted versions have no gaps, so the events the snapshot would replace here need no counting.
+        if (checkpoint && baseline < checkpoint.throughVersion
+            && (cursor < checkpoint.throughVersion || checkpoint.throughVersion - baseline > checkpoint.eventCount + ADOPT_MIN_SURPLUS)
             && !await localDirectivesBlockBaseline(context, checkpoint.throughVersion)) {
             const installStarted = performance.now();
             const reachedFrom = cursor;

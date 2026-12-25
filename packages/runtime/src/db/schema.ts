@@ -364,6 +364,10 @@ const RETIRED_QUERY_INDEXES = ['idx_raw_events_type', 'idx_raw_events_entity_id'
 const QUERY_INDEX_DDL = [
     'CREATE INDEX IF NOT EXISTS idx_raw_events_scope_type ON raw_events (tenant_id, log_id, type)',
     'CREATE INDEX IF NOT EXISTS idx_outbox_operations_batch ON outbox_operations (batch_id, status)',
+    // The last local sequence, read by every save.
+    'CREATE INDEX IF NOT EXISTS idx_raw_events_scope_sequence ON raw_events (tenant_id, log_id, local_sequence)',
+    // Events waiting for their table, read at every start: almost always none.
+    "CREATE INDEX IF NOT EXISTS idx_raw_events_pending_ddl ON raw_events (tenant_id, log_id, local_sequence) WHERE projection_state = 'pending_ddl'",
 ] as const;
 
 /**
@@ -431,7 +435,8 @@ const SUPPORT_SCHEMA_KEY = 'support-schema';
 const SUPPORT_SCHEMA_OBJECTS = [
     'log_baselines', 'checkpoint_events', 'checkpoint_event_identity', 'checkpoint_event_entity',
     'checkpoint_event_type', 'checkpoint_claims', 'projection_events', 'idx_raw_events_scope_type',
-    'idx_outbox_operations_batch', 'history_actions', 'history_index_state',
+    'idx_outbox_operations_batch', 'idx_raw_events_scope_sequence', 'idx_raw_events_pending_ddl',
+    'history_actions', 'history_index_state',
 ] as const;
 
 /** FNV-1a over the support DDL: any edit to it, in this file or the history index, runs it again once. */
