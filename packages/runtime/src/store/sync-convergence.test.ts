@@ -205,6 +205,20 @@ describe('real local persistence and sync convergence', () => {
             await caughtUp(100);
             expect(await syncOnce()).toBe(0);
         });
+        it('downloads a short gap instead of a large snapshot, and installs the snapshot for a long one', async () => {
+            const behind = async (at: number) => {
+                await caughtUp(at);
+                state.events = Array.from({ length: 400 }, (_, i) => event(i + 1));
+                state.maintenance = checkpoint(390);
+                state.maintenance.checkpoint!.eventCount = 380;
+                state.readCursors = [];
+                return syncOnce();
+            };
+            expect(await behind(300)).toBe(0);
+            expect(state.readCursors).toEqual([300]);
+            expect(await behind(200)).toBe(1);
+            expect(await behind(0)).toBe(1);
+        });
         it('waits while a restore or removal is still pending upload', async () => {
             const c = await caughtUp(400);
             c.sqlite.prepare("UPDATE raw_events SET type='WORKSPACE_RESTORED', payload='{\"targetVersion\":2}', log_version=NULL, sync_state='pending' WHERE id='event-400'").run();

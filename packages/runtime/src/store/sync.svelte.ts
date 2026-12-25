@@ -565,6 +565,11 @@ export async function loadStoredLogSnapshot(
 
 /** Fewer retained local facts than this are not worth a baseline install on an up-to-date device. */
 const ADOPT_MIN_SURPLUS = 256;
+/**
+ * A device behind a snapshot downloads what it missed while that is under this share of the snapshot's events: the
+ * snapshot is downloaded whole and rebuilds every record, however little changed.
+ */
+const GAP_DOWNLOAD_SHARE = 0.25;
 /** A download at least this large refreshes the query planner's statistics afterwards. */
 const LARGE_DOWNLOAD_EVENTS = 2_048;
 
@@ -634,11 +639,12 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         let installedBaseline = false;
         const checkpoint = maintenance?.checkpoint;
         const baseline = checkpoint ? await baselineVersion(context) : 0;
-        // Adopt a newer snapshot even when this device is already caught up, so its accepted prefix shrinks to the
-        // snapshot. A device that is merely ahead only does so when that saves real work.
+        // Ledger serves archived events too, so a short gap never needs the snapshot. Past that, adopt a newer snapshot
+        // even when this device is caught up, so its accepted prefix shrinks to it, but only when that saves real work.
         // Accepted versions have no gaps, so the events the snapshot would replace here need no counting.
         if (checkpoint && baseline < checkpoint.throughVersion
-            && (cursor < checkpoint.throughVersion || checkpoint.throughVersion - baseline > checkpoint.eventCount + ADOPT_MIN_SURPLUS)
+            && (cursor === 0 || checkpoint.throughVersion - cursor > checkpoint.eventCount * GAP_DOWNLOAD_SHARE
+                || checkpoint.throughVersion - baseline > checkpoint.eventCount + ADOPT_MIN_SURPLUS)
             && !await localDirectivesBlockBaseline(context, checkpoint.throughVersion)) {
             const installStarted = performance.now();
             const reachedFrom = cursor;
