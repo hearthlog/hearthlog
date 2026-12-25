@@ -29,7 +29,6 @@ export function createProjectionConfigFromDynamic(
     return {
         entityName,
         tableName,
-        entityIdAlias: `${entityName}_id`,
         eventTypes: [
             `${eventPrefix}ADDED`,
             `${eventPrefix}UPDATED`,

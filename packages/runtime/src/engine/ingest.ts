@@ -134,6 +134,30 @@ export async function projectAffectedEntitiesWith(
     }
 }
 
+/**
+ * Recompute the records one local batch touched, after its standing changed. Returns the batch's event types, or null
+ * when it holds an event that changes how other events read (an undo, a restore, a removal from history, a record
+ * type): only a rebuild settles those.
+ */
+export async function reprojectLocalBatchWith(
+    registry: EntityRegistryAdapter,
+    batchId: string,
+    tx: Transaction<Database>,
+    scope: MaterializerScope,
+    log?: MaterializerLogger,
+): Promise<string[] | null> {
+    const events = await tx.selectFrom('raw_events').select(['type', 'entity_id'])
+        .where('tenant_id', '=', scope.tenantId)
+        .where('log_id', '=', scope.logId)
+        .where('local_batch_id', '=', batchId)
+        .execute();
+    if (events.some(({ type }) => type.startsWith('ENTITY_TYPE_') || type === 'EVENT_TOMBSTONED'
+        || type === WORKSPACE_RESTORED || type === EVENTS_EXCISED)) return null;
+    const entityIds = new Set(events.flatMap((event) => event.entity_id ? [event.entity_id] : []));
+    await projectAffectedEntitiesWith(registry, entityIds, tx, scope, log);
+    return [...new Set(events.map((event) => event.type))];
+}
+
 async function applyTombstoneAndGetEntityId(
     event: TombstoneEvent,
     tx: Transaction<Database>,

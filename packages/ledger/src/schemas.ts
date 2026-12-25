@@ -134,7 +134,7 @@ export const maintenanceBody = t.Object({
     expectedCheckpointId: t.Optional(uuid('checkpoint id')), expectedGeneration: t.Optional(t.Integer(queryInteger)),
 }, strictObject);
 export const maintenanceStepBody = t.Object({ requestId: uuid('request id') }, strictObject);
-export const checkpointPageQuery = t.Object({ page: t.Numeric(queryInteger) }, strictObject);
+export const checkpointPageQuery = t.Object({ page: t.Numeric(queryInteger), form: t.Optional(t.Literal('records')) }, strictObject);
 
 export const galleryPhotoReferenceParams = t.Object(
     {

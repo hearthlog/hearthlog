@@ -23,6 +23,20 @@ export interface CheckpointChunk {
     events: CheckpointEvent[];
     claims: Array<{ entityId: string; currentVersion: number; logVersion: number }>;
 }
+/**
+ * A record as it stands at the snapshot: its last accepted type and versions, when it was created and last updated, and
+ * the newest value of every payload key, whichever app version wrote it. It stands in for the record's events when a
+ * device fills its tables; it is not an accepted fact and is never shown as history.
+ */
+export type CheckpointRecord = [entityId: string, type: string, entityVersion: number, version: number, created: number, updated: number,
+    payload: Record<string, unknown>];
+/**
+ * Finished records, and the events of entities that cannot be folded. An entity's claim is its last version here;
+ * `claims` lists only the ones that differ, such as an entity whose last change was undone.
+ */
+export interface CheckpointRecordChunk extends CheckpointChunk {
+    records: CheckpointRecord[];
+}
 export interface CheckpointManifest {
     format: 1;
     appId: string;
@@ -34,6 +48,8 @@ export interface CheckpointManifest {
     eventCount: number;
     sourceEventCount: number;
     sha256: string;
+    /** The same state as finished records: one row per record instead of the events behind it. Absent on older snapshots. */
+    records?: { pages: CheckpointPage[]; count: number; sha256: string };
 }
 export interface LogMaintenance {
     compactedThroughVersion: number;
@@ -146,6 +162,17 @@ export function foldCheckpointEvent(
     }
 }
 
+/** Add the slots of a later stretch of the same log, folded on its own; equal to folding both stretches in one go. */
+export function mergeCheckpointEntityState(state: CheckpointEntityState, later: CheckpointEntityState): void {
+    if (later.earliest && (!state.earliest || later.earliest.t < state.earliest.t)) state.earliest = later.earliest;
+    if (later.latest && (!state.latest || later.latest.ev > state.latest.ev)) state.latest = later.latest;
+    for (const version of later.keep) state.keep.push(version);
+    for (const [key, slot] of Object.entries(later.slots)) {
+        const previous = state.slots[key];
+        if (!previous || slot.ev > previous.ev) state.slots[key] = slot;
+    }
+}
+
 /** The distinct source versions an entity's snapshot must retain, ascending. */
 export function checkpointStateVersions(state: CheckpointEntityState): number[] {
     const versions = new Set<number>(state.keep);
@@ -176,6 +203,27 @@ export function checkpointEntityEvents(
     return checkpointStateVersions(state).map(version => byVersion.get(version)!);
 }
 
+const RECORD_EVENT = /^(?!ENTITY_TYPE_)(.+)_(?:ADDED|UPDATED|REMOVED)$/;
+
+/**
+ * One entity's effective events folded into the values they project to. Null for an entity a projection could read
+ * differently; its events have to be replayed. Projections group events by type and payload id, so all of an entity's
+ * events must name one record, under the entity id that follows from them: no other entity can then be the same record.
+ */
+export function checkpointRecord(events: readonly CheckpointEvent[], standardTypes?: ReadonlySet<string>): CheckpointRecord | null {
+    const [first] = events;
+    const kind = first && RECORD_EVENT.exec(first.type)?.[1];
+    if (!first || !kind) return null;
+    const record = first.payload.id, entityId = `${kind.toLowerCase()}:${String(record)}`;
+    if (typeof record !== 'string' || !record || events.some(event => event.entityId !== entityId || event.payload.id !== record
+        || RECORD_EVENT.exec(event.type)?.[1] !== kind || (standardTypes && !standardTypes.has(event.type)))) return null;
+    const ordered = [...events].sort((a, b) => a.entityVersion - b.entityVersion || a.version - b.version);
+    const latest = ordered[ordered.length - 1]!, values: Record<string, unknown> = {};
+    let created = first.timestamp;
+    for (const event of ordered) { Object.assign(values, event.payload); created = Math.min(created, event.timestamp); }
+    return [entityId, latest.type, latest.entityVersion, latest.version, created, latest.timestamp, values];
+}
+
 /** Resolve directives before reducing the selected source facts. */
 export function buildCheckpointEvents(events: readonly CheckpointEvent[], through: number): CheckpointEvent[] {
     const effective = new Set(selectReplayEvents(events.map(event => ({ ...event, logVersion: event.version })), through).map(event => event.id));
@@ -189,12 +237,17 @@ export function buildCheckpointEvents(events: readonly CheckpointEvent[], throug
     return [...entities.values()].flatMap(values => checkpointEntityEvents(values)).sort((a, b) => a.version - b.version);
 }
 
+function validPage(page: CheckpointPage): boolean {
+    return /^[a-f0-9]{64}$/.test(page.sha256) && Number.isSafeInteger(page.count) && page.count >= 0 && Number.isSafeInteger(page.bytes) && page.bytes >= 0;
+}
+
 export function verifyCheckpointManifest(manifest: CheckpointManifest, appId: string, logId: string): void {
     if (manifest.format !== CHECKPOINT_FORMAT || manifest.appId !== appId || manifest.logId !== logId
         || !Number.isSafeInteger(manifest.throughVersion) || manifest.throughVersion < 0
-        || !Array.isArray(manifest.pages) || manifest.pages.some(page => !/^[a-f0-9]{64}$/.test(page.sha256)
-            || !Number.isSafeInteger(page.count) || page.count < 0 || !Number.isSafeInteger(page.bytes) || page.bytes < 0)
-        || manifest.pages.reduce((count, page) => count + page.count, 0) !== manifest.eventCount) {
+        || !Array.isArray(manifest.pages) || !manifest.pages.every(validPage)
+        || manifest.pages.reduce((count, page) => count + page.count, 0) !== manifest.eventCount
+        || (manifest.records && !(Array.isArray(manifest.records.pages) && manifest.records.pages.every(validPage)
+            && manifest.records.pages.reduce((count, page) => count + page.count, 0) === manifest.records.count))) {
         throw new Error('Invalid checkpoint manifest');
     }
 }

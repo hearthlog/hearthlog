@@ -32,7 +32,7 @@ export async function directivesReachBehind(
 
 /** Install only verified chunks; publish base, projections, claims and coverage together. */
 export async function installBaseline(manifest: CheckpointManifest, context: ActiveContext): Promise<void> {
-    await installBaselineWith(createBrowserMaterializerDeps(), manifest, context);
+    await installBaselineWith(createBrowserMaterializerDeps(), manifest, context, { finishedRecords: true });
 }
 
 /** Explicit historical inspection/directive fallback, never the ordinary sync path. */

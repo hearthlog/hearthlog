@@ -1,5 +1,6 @@
 import { schemaTombstoneIds } from '../event/schema-effects.js';
 import type { ActiveContext, Database } from '../db/index.js';
+import { lastLocalSequence } from '../db/event-reads.js';
 import { extractEntityId } from '../ledger/entity-id.js';
 import type { ExtendedAppEvent } from '../event/types.js';
 import { isMetaEntityEvent } from '../event/meta-entity-types.js';
@@ -87,13 +88,7 @@ export async function commitLocalEventBatch(
         const schemaUndos = await schemaTombstoneIds(tx, context, events);
         pendingDdlEventIds.push(...schemaUndos);
 
-        const maxSequence = await tx
-            .selectFrom('raw_events')
-            .select((eb) => eb.fn.max('local_sequence').as('max_sequence'))
-            .where('tenant_id', '=', context.tenantId)
-            .where('log_id', '=', context.logId)
-            .executeTakeFirst();
-        let nextSequence = Number(maxSequence?.max_sequence ?? 0);
+        let nextSequence = Number((await lastLocalSequence(tx, context).executeTakeFirst())?.last ?? 0);
         const affectedEntityIds = new Set<string>();
         let replayMembershipChanged = false;
 

@@ -6,12 +6,12 @@
  */
 
 import { sql, type Transaction } from 'kysely';
-import { currentProjections, moduleTables, staleModules } from '../db/module-projections.js';
+import { currentProjections, moduleTables, recordedProjections, staleModules } from '../db/module-projections.js';
 import { migrateCoreSchema, recreateModuleProjectionTablesFor } from '../db/schema.js';
 import { SCHEMA_VERSION } from '../db/schema-version.js';
 import type { Database } from '../db/types.js';
 import { materializeDynamicEntities } from '../event/dynamic-materializer.js';
-import { buildBulkProjectionSQL, type EntityProjectionConfig } from '../event/projection-builder.js';
+import { buildBulkProjectionSQL, buildRecordProjectionSQL, RECORD_ROW_PREFIX, type EntityProjectionConfig } from '../event/projection-builder.js';
 import { reconcileRestoredEvents } from '../history/legacy-replay.js';
 import type { MaterializerDeps, MaterializerScope } from './types.js';
 import { rebuildVersionCacheWith } from './versions.js';
@@ -23,11 +23,12 @@ export function projectionFingerprintFor(
     approvedTables: ReadonlySet<string>,
     enabledFeatures: ReadonlySet<string>,
     dynamicEntities: boolean,
+    projections: ReadonlyArray<{ module: string; version: number }> = currentProjections(enabledFeatures),
 ): string {
     return JSON.stringify({
         schema: SCHEMA_VERSION,
         tables: [...approvedTables].sort(),
-        projections: currentProjections(enabledFeatures),
+        projections,
         dynamicEntities,
     });
 }
@@ -56,8 +57,8 @@ export async function forgetProjectionsWith(
 export async function projectionsCurrentWith(
     deps: Pick<MaterializerDeps, 'db' | 'approvedTables' | 'enabledFeatures' | 'dynamicEntities'>,
     scope: MaterializerScope,
+    expected = projectionFingerprintFor(deps.approvedTables, deps.enabledFeatures, deps.dynamicEntities),
 ): Promise<boolean> {
-    const expected = projectionFingerprintFor(deps.approvedTables, deps.enabledFeatures, deps.dynamicEntities);
     const fingerprint = await deps.db.selectFrom('schema_meta').select('value')
         .where('key', '=', fingerprintKey(scope)).executeTakeFirst();
     if (fingerprint?.value !== expected) return false;
@@ -115,6 +116,18 @@ async function rebuildDynamicDefinitionsInTx(
     }
 }
 
+/** Fill emptied tables: straight from the snapshot's finished records where there are any, the rest from events. */
+async function fillTables(tx: Transaction<Database>, scope: MaterializerScope, configs: readonly EntityProjectionConfig[]): Promise<void> {
+    const finished = await tx.selectFrom('checkpoint_events').select('id')
+        .where('tenant_id', '=', scope.tenantId).where('log_id', '=', scope.logId)
+        .where('id', '>=', RECORD_ROW_PREFIX).where('id', '<', `${RECORD_ROW_PREFIX}\uffff`)
+        .limit(1).executeTakeFirst();
+    for (const config of configs) {
+        if (finished) await buildRecordProjectionSQL(config, scope).execute(tx);
+        await buildBulkProjectionSQL(config, scope, { exceptFinishedRecords: Boolean(finished) }).execute(tx);
+    }
+}
+
 /** Rebuild all static and dynamic projections inside the caller's transaction. */
 export async function rebuildProjectionStateInTx(
     tx: Transaction<Database>,
@@ -143,9 +156,7 @@ export async function rebuildProjectionStateInTx(
         .execute();
     deps.log?.info?.('[Event] Read model tables cleared for scope');
 
-    for (const config of configs) {
-        await buildBulkProjectionSQL(config, scope).execute(tx);
-    }
+    await fillTables(tx, scope, configs);
 }
 
 export async function rebuildReadModelWith(
@@ -162,6 +173,23 @@ export async function rebuildReadModelWith(
     await deps.registry.loadDynamic(scope);
     deps.onChange?.({ kind: 'rebuild', scope });
     deps.log?.info?.('[Event] Read model rebuild completed successfully');
+}
+
+/** Refill only these tables from the events, when everything else in the log's read model is known to be current. */
+async function refillTablesWith(deps: MaterializerDeps, scope: MaterializerScope, tables: ReadonlySet<string>): Promise<void> {
+    deps.log?.info?.(`[Event] Refilling ${tables.size} read model tables`);
+    await deps.db.transaction().execute(async (tx) => {
+        const configs = deps.registry.staticConfigs().filter(({ tableName }) => tables.has(tableName));
+        for (const { tableName } of configs) {
+            await tx.deleteFrom(tableName as keyof Database)
+                .where('tenant_id', '=', scope.tenantId)
+                .where('log_id', '=', scope.logId)
+                .execute();
+        }
+        await fillTables(tx, scope, configs);
+        await markProjectionsCurrentWith({ ...deps, db: tx }, scope);
+    });
+    deps.onChange?.({ kind: 'rebuild', scope });
 }
 
 export async function rebuildIfSchemaChangedWith(
@@ -202,15 +230,20 @@ export async function rebuildIfSchemaChangedWith(
         deps.log?.info?.(
             `[Event] Schema version (${storedVersion} → ${SCHEMA_VERSION}), projected tables, or module projections (${stale.join(', ') || 'none'}) changed, rebuilding...`,
         );
+        const tables = moduleTables(stale);
+        // Read before the tables go: recreating them forgets which logs were current.
+        const onlyModulesChanged = storedVersion === SCHEMA_VERSION && tablesUnchanged
+            && await projectionsCurrentWith(deps, scope, projectionFingerprintFor(deps.approvedTables, deps.enabledFeatures,
+                deps.dynamicEntities, recordedProjections(storedProjections, projections)));
         if (stale.length > 0) {
-            const tables = moduleTables(stale);
             if (deps.recreateModuleTables) {
                 await deps.recreateModuleTables(tables);
             } else {
                 await recreateModuleProjectionTablesFor(deps.db, tables, deps.approvedTables);
             }
         }
-        await rebuildReadModelWith(deps, scope);
+        if (onlyModulesChanged) await refillTablesWith(deps, scope, new Set(tables));
+        else await rebuildReadModelWith(deps, scope);
         await deps.kv.set(SCHEMA_VERSION_KEY, SCHEMA_VERSION);
         await deps.kv.set(PROJECTED_TABLES_KEY, projectedTables);
         for (const { module, version } of projections) {

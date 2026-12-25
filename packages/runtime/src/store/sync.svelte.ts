@@ -565,15 +565,13 @@ export async function loadStoredLogSnapshot(
 
 /** Fewer retained local facts than this are not worth a baseline install on an up-to-date device. */
 const ADOPT_MIN_SURPLUS = 256;
+/**
+ * A device behind a snapshot downloads what it missed while that is under this share of the snapshot's rows: the
+ * snapshot is downloaded whole and rebuilds every record, however little changed.
+ */
+const GAP_DOWNLOAD_SHARE = 0.25;
 /** A download at least this large refreshes the query planner's statistics afterwards. */
 const LARGE_DOWNLOAD_EVENTS = 2_048;
-
-async function coveredSurplus(context: { tenantId: string; logId: string }, through: number): Promise<number> {
-    const row = await db.selectFrom('raw_events').select(eb => eb.fn.countAll<number>().as('count'))
-        .where('tenant_id', '=', context.tenantId).where('log_id', '=', context.logId)
-        .where('sync_state', '=', 'synced').where('log_version', '<=', through).executeTakeFirst();
-    return Number(row?.count ?? 0);
-}
 
 /**
  * Local replay directives the baseline cannot stand in for: one still waiting to upload, or one accepted after the
@@ -640,10 +638,15 @@ async function download(options: { checkMaintenance?: boolean } = {}): Promise<n
         if (due) await recordMaintenanceCheck(context);
         let installedBaseline = false;
         const checkpoint = maintenance?.checkpoint;
-        // Adopt a newer snapshot even when this device is already caught up, so its accepted prefix shrinks to the
-        // snapshot. A device that is merely ahead only does so when that saves real work.
-        if (checkpoint && await baselineVersion(context) < checkpoint.throughVersion
-            && (cursor < checkpoint.throughVersion || await coveredSurplus(context, checkpoint.throughVersion) > checkpoint.eventCount + ADOPT_MIN_SURPLUS)
+        const baseline = checkpoint ? await baselineVersion(context) : 0;
+        // What an install stores: finished records where the snapshot has them, otherwise the events behind them.
+        const snapshotRows = checkpoint?.records?.count ?? checkpoint?.eventCount ?? 0;
+        // Ledger serves archived events too, so a short gap never needs the snapshot. Past that, adopt a newer snapshot
+        // even when this device is caught up, so its accepted prefix shrinks to it, but only when that saves real work.
+        // Accepted versions have no gaps, so the events the snapshot would replace here need no counting.
+        if (checkpoint && baseline < checkpoint.throughVersion
+            && (cursor === 0 || checkpoint.throughVersion - cursor > snapshotRows * GAP_DOWNLOAD_SHARE
+                || checkpoint.throughVersion - baseline > snapshotRows + ADOPT_MIN_SURPLUS)
             && !await localDirectivesBlockBaseline(context, checkpoint.throughVersion)) {
             const installStarted = performance.now();
             const reachedFrom = cursor;
@@ -817,6 +820,14 @@ async function findBatchClashes(context: ActiveContext, operation: DurableOperat
     return clashes;
 }
 
+/** Show the records a local batch's change recomputed; without them (`null`) the whole read model is rebuilt. */
+async function refreshAfterBatchChange(reprojected: string[] | null): Promise<void> {
+    if (!reprojected) return rebuildReadModel();
+    markRefresh(reprojected);
+    scheduleRealtimeInvalidation();
+    announceChange('ingest', reprojected);
+}
+
 /**
  * Send one operation, or apply the answer a batched append already got for it (`answer`), with the same handling
  * either way.
@@ -874,8 +885,7 @@ async function executeOperation(context: ActiveContext, operation: DurableOperat
                 return 'continue';
             }
             // Different fields, or the same values: send the batch again on top.
-            await supersedeOperation(operation);
-            await rebuildReadModel();
+            await refreshAfterBatchChange(await supersedeOperation(operation));
             await prepareNextOperation(operation.rebaseCount + 1);
             return 'continue';
         }
@@ -905,8 +915,7 @@ async function executeOperation(context: ActiveContext, operation: DurableOperat
             throw error;
         }
         if (error instanceof LedgerServiceError && [400, 422].includes(error.statusCode ?? 0)) {
-            await rejectBatch(operation, error.code ?? 'invalid_event_envelope', message);
-            await rebuildReadModel();
+            await refreshAfterBatchChange(await rejectBatch(operation, error.code ?? 'invalid_event_envelope', message));
             return 'continue';
         }
         // Ledger being unreachable never needs a person; any other answer

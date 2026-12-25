@@ -205,6 +205,20 @@ describe('real local persistence and sync convergence', () => {
             await caughtUp(100);
             expect(await syncOnce()).toBe(0);
         });
+        it('downloads a short gap instead of a large snapshot, and installs the snapshot for a long one', async () => {
+            const behind = async (at: number) => {
+                await caughtUp(at);
+                state.events = Array.from({ length: 400 }, (_, i) => event(i + 1));
+                state.maintenance = checkpoint(390);
+                state.maintenance.checkpoint!.eventCount = 380;
+                state.readCursors = [];
+                return syncOnce();
+            };
+            expect(await behind(300)).toBe(0);
+            expect(state.readCursors).toEqual([300]);
+            expect(await behind(200)).toBe(1);
+            expect(await behind(0)).toBe(1);
+        });
         it('waits while a restore or removal is still pending upload', async () => {
             const c = await caughtUp(400);
             c.sqlite.prepare("UPDATE raw_events SET type='WORKSPACE_RESTORED', payload='{\"targetVersion\":2}', log_version=NULL, sync_state='pending' WHERE id='event-400'").run();
@@ -448,6 +462,28 @@ describe('real local persistence and sync convergence', () => {
             ]);
             expect(state.events.map(stored => stored.id)).toContain('local-edit');
             expect(row(a)).toEqual({ title: 'Mine', notes: '20' });
+        });
+
+        it('recomputes only the rejected or merged records, leaving the rest of the read model alone', async () => {
+            const { LedgerServiceError } = await import('../ledger/errors.js');
+            const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+            const { projectEntityById } = await import('../event/handlers.js');
+            const { a, sync } = await conflictWith({ title: 'Mine' }, { payload: { id: 'ce-1', notes: '20' } });
+            state.rebuilds = 0;
+            state.events.push({ ...event(1), id: 'other', entityId: 'calendar_event:ce-9', version: state.events.length + 1,
+                payload: { id: 'ce-9', title: 'Other', eventDate: '2026-10-12' } });
+            await sync();
+            a.sqlite.exec("UPDATE calendar_events SET title = 'untouched' WHERE id = 'ce-9'");
+
+            await commitLocalEventBatch({ database: a.database, context: state.context,
+                events: [{ id: 'bad-edit', type: 'CALENDAR_EVENT_UPDATED', timestamp: 20, payload: { id: 'ce-1', title: 'Bad' } } as never],
+                submissionId: 'bad-edit', projectEntity: projectEntityById });
+            expect(row(a)).toEqual({ title: 'Bad', notes: '20' });
+            state.appendError = new LedgerServiceError('Invalid', 422, undefined, 'invalid_event_envelope');
+            await sync();
+            expect(row(a)).toEqual({ title: 'Mine', notes: '20' });
+            expect(a.sqlite.prepare("SELECT title FROM calendar_events WHERE id = 'ce-9'").get()).toEqual({ title: 'untouched' });
+            expect(state.rebuilds).toBe(0);
         });
 
         it('parks a clash on one field with both values and sends nothing', async () => {

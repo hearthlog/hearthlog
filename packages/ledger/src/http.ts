@@ -459,7 +459,7 @@ const app = new Elysia({
                 rpcResponse(await ledger(access).stepLogMaintenance(access, params.logId, body.requestId), requestOrigin(request)),
                 { params: logParams, body: maintenanceStepBody })
             .get('/logs/:logId/checkpoint', async ({ access, params, query, request }) =>
-                rpcResponse(await ledger(access).checkpointChunk(access, params.logId, query.page), requestOrigin(request)),
+                rpcResponse(await ledger(access).checkpointChunk(access, params.logId, query.page, query.form), requestOrigin(request)),
                 { params: logParams, query: checkpointPageQuery })
             .get(
                 "/logs/:logId/gallery-photos/:photoId/files/:fileVersionId/reference",

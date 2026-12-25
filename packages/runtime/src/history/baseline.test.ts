@@ -1,20 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { checkpointDigest, type CheckpointChunk, type CheckpointManifest } from '@hearthlog/contracts/history/checkpoint';
+import { buildCheckpointEvents, checkpointDigest, checkpointRecord, type CheckpointChunk, type CheckpointManifest, type CheckpointRecordChunk } from '@hearthlog/contracts/history/checkpoint';
 import { createLocalDatabase } from '../testing/local-database.js';
 const state = vi.hoisted(() => ({ database: null as unknown as ReturnType<typeof createLocalDatabase>['database'],
-    chunk: null as unknown as CheckpointChunk, history: [] as CheckpointChunk['events'], corrupt: false }));
+    chunk: null as unknown as CheckpointChunk, records: null as CheckpointRecordChunk[] | null, asked: [] as string[],
+    history: [] as CheckpointChunk['events'], corrupt: false }));
 const context = { tenantId: 'person', logId: 'personal', principalId: 'owner', ledgerOrigin: 'test' };
 vi.mock('../db/index.js', () => ({ get db() { return state.database; }, requireActiveContext: async () => ({ tenantId: 'person', logId: 'personal', principalId: 'owner', ledgerOrigin: 'test' }) }));
 vi.mock('../db/kv.js', () => ({ get() {}, set() {}, del() {} }));
 vi.mock('../ledger/version-tracker-singleton.js', () => ({ versionTracker: { async rebuildVersionCache() {}, async updateVersionsFromEvents() {} } }));
 vi.mock('../ledger/client.js', () => ({ getLedgerClient: () => ({ getSession: async () => ({ appId: 'app' }),
     getEventPage: async (_logId: string, after: number) => state.history.filter(event => event.version > after),
-    getCheckpointChunk: async () => state.corrupt ? { events: [], claims: [] } : structuredClone(state.chunk) }) }));
+    getCheckpointChunk: async () => { state.asked.push('events'); return state.corrupt ? { events: [], claims: [] } : structuredClone(state.chunk); },
+    getCheckpointRecords: async (_logId: string, page: number) => {
+        state.asked.push(`records ${page}`);
+        // An earlier Ledger does not know this form of a page.
+        if (!state.records) throw Object.assign(new Error('Invalid query'), { statusCode: 400 });
+        return state.corrupt ? { records: [], events: [], claims: [] } : structuredClone(state.records[page]!);
+    } }) }));
 vi.mock('../store/tab-coordination.js', () => ({ SCHEMA_LOCK_NAME: 'schema', withTabLock: async (_key: string, task: () => Promise<void>) => task(), postTabChange() {} }));
 vi.mock('@hearthlog/contracts/tenant/config', () => ({ tenant: { dynamicEntities: false, features: new Set(), approvedEntities: { entityNames: new Set(['calendar_event']), tables: new Set(['calendar_events']) } } }));
 import { installBaseline, loadArchivedHistory } from './baseline.js';
 
-afterEach(async () => { await state.database.destroy(); state.corrupt = false; state.history = []; });
+afterEach(async () => { await state.database.destroy(); state.corrupt = false; state.history = []; state.records = null; state.asked = []; });
 async function fixture() {
     const c = createLocalDatabase(); state.database = c.database;
     c.sqlite.exec(`CREATE TABLE entity_type_definitions (tenant_id TEXT, log_id TEXT, id TEXT);
@@ -36,6 +43,74 @@ async function fixture() {
 }
 
 describe('atomic checkpoint installation', () => {
+    it('ends in the same rows, claims and versions from finished records as from the events behind them', async () => {
+        const event = (version: number, entityId: string, entityVersion: number, type: string, payload: Record<string, unknown>, timestamp = version * 1000) =>
+            ({ id: `event-${version}`, type: `CALENDAR_EVENT_${type}`, entityId, entityVersion, version, timestamp, payload });
+        const day = '2026-10-22';
+        state.history = [
+            event(1, 'calendar_event:one', 1, 'ADDED', { id: 'one', title: 'One', eventDate: day, notes: 'Old', eventTime: '09:00' }, 5000),
+            event(2, 'calendar_event:one', 2, 'UPDATED', { id: 'one', notes: null, later: ['app', { version: true }] }, 2000),
+            event(3, 'calendar_event:gone', 1, 'ADDED', { id: 'gone', title: 'Gone', eventDate: day }),
+            event(4, 'calendar_event:gone', 2, 'REMOVED', { id: 'gone' }),
+            event(5, 'calendar_event:undone', 1, 'ADDED', { id: 'undone', title: 'Kept', eventDate: day }),
+            event(6, 'calendar_event:undone', 2, 'UPDATED', { id: 'undone', title: 'Undone' }),
+            { ...event(7, 'event_tombstone:marker', 1, 'ADDED', { eventId: 'event-6' }), type: 'EVENT_TOMBSTONED' },
+            event(8, 'calendar_event:edited', 1, 'ADDED', { id: 'edited', title: 'Accepted', eventDate: day, notes: 'Accepted note' }),
+            event(9, 'calendar_event:incomplete', 1, 'ADDED', { id: 'incomplete' }),
+            // The same record under two entity ids, one of which cannot be folded.
+            event(10, 'calendar_event:twice', 1, 'ADDED', { id: 'twice', title: 'Twice', eventDate: day }),
+            event(11, 'legacyEvent:twice', 2, 'UPDATED', { id: 'twice', notes: 'From the other' }),
+        ];
+        const install = async (form: 'events' | 'records') => {
+            const c = createLocalDatabase(); state.database = c.database; state.asked = [];
+            c.sqlite.exec(`CREATE TABLE entity_type_definitions (tenant_id TEXT, log_id TEXT, id TEXT);
+                INSERT INTO raw_events (id, tenant_id, log_id, local_batch_id, local_sequence, type, timestamp, payload, entity_id, sync_state)
+                VALUES ('pending','person','personal','save',99,'CALENDAR_EVENT_UPDATED',99000,'{"id":"edited","title":"My pending edit"}','calendar_event:edited','pending')`);
+            const events = buildCheckpointEvents(state.history, 11);
+            const last = new Map(state.history.map(item => [item.entityId, { entityId: item.entityId, currentVersion: item.entityVersion, logVersion: item.version }]));
+            state.chunk = { events, claims: [...last.values()] };
+            const manifest: CheckpointManifest = { format: 1, appId: 'app', logId: 'personal', id: 'checkpoint', throughVersion: 11, createdAt: '2026-10-22T00:00:00Z',
+                pages: [{ key: 'page', sha256: await checkpointDigest(JSON.stringify(state.chunk)), count: events.length, bytes: 1 }], eventCount: events.length, sourceEventCount: 11, sha256: '' };
+            manifest.sha256 = await checkpointDigest(JSON.stringify(manifest.pages));
+            if (form === 'records') {
+                const groups = [...Map.groupBy(events, item => item.entityId).values()].map(own => ({ own, record: checkpointRecord(own) }));
+                const kept = groups.flatMap(({ own, record }) => record ? [] : own);
+                expect(kept.map(item => item.id)).toEqual(['event-11']);
+                state.records = [
+                    { records: [], events: [], claims: [last.get('calendar_event:undone')!, last.get('event_tombstone:marker')!] },
+                    { records: groups.flatMap(({ record }) => record ? [record] : []), events: kept, claims: [] },
+                ];
+                const pages = await Promise.all(state.records.map(async (chunk, index) => ({ key: `records-${index}`,
+                    sha256: await checkpointDigest(JSON.stringify(chunk)), count: chunk.records.length + chunk.events.length, bytes: 1 })));
+                manifest.records = { pages, count: pages.reduce((sum, page) => sum + page.count, 0), sha256: await checkpointDigest(JSON.stringify(pages)) };
+            }
+            await installBaseline(manifest, context);
+            const read = () => ({ rows: c.sqlite.prepare('SELECT * FROM calendar_events ORDER BY id').all(),
+                claims: c.sqlite.prepare('SELECT entity_id, current_version, log_version FROM checkpoint_claims ORDER BY entity_id').all(),
+                versions: c.sqlite.prepare('SELECT entity_id, current_version, log_version FROM entity_versions ORDER BY entity_id').all() });
+            const installed = read();
+            // Later events are projected one record at a time, over the same base.
+            const { handleIncomingStoredEvents } = await import('../event/handlers.js');
+            await handleIncomingStoredEvents([event(12, 'calendar_event:one', 3, 'UPDATED', { id: 'one', title: 'Later' }), event(13, 'calendar_event:gone', 3, 'ADDED', { id: 'gone', title: 'Back' })]);
+            const later = read();
+            await state.database.destroy();
+            return { installed, later, asked: state.asked };
+        };
+        const events = await install('events'), records = await install('records');
+        expect(events.asked).toEqual(['events']);
+        expect(records.asked).toEqual(['records 0', 'records 1']);
+        expect(events.installed.rows.map(row => [row.id, row.title, row.notes])).toEqual([
+            ['edited', 'My pending edit', 'Accepted note'], ['one', 'One', ''], ['twice', 'Twice', 'From the other'], ['undone', 'Kept', '']]);
+        expect(records.installed).toEqual(events.installed);
+        expect(records.later).toEqual(events.later);
+        // A Ledger rolled back after making the snapshot serves only the events.
+        state.records = null;
+        const c = await fixture();
+        await installBaseline({ ...c.manifest, records: { pages: [{ key: 'records-0', sha256: '0'.repeat(64), count: 0, bytes: 1 }], count: 0,
+            sha256: await checkpointDigest(JSON.stringify([{ key: 'records-0', sha256: '0'.repeat(64), count: 0, bytes: 1 }])) } }, context);
+        expect(state.asked.slice(-2)).toEqual(['records 0', 'events']);
+        expect(c.sqlite.prepare('SELECT title FROM calendar_events').get()).toEqual({ title: 'My pending edit' });
+    });
     it('clears the baseline when explicitly replacing the selected local log', async () => {
         const c = await fixture();
         await installBaseline(c.manifest, context);

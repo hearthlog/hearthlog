@@ -36,6 +36,12 @@ export interface EntityFieldDefinition {
     optionalInPayload?: boolean;
     /** Default value for the field. Use SQL expressions for dynamic defaults like "date('now')". For booleans, use 0 or 1. */
     default?: string | number | null;
+    /**
+     * The value is a JSON list whose entries queries look up, such as the ids of a scene's performers. SQLite keeps one
+     * row per distinct entry in the table `<table>__<name>` (`tenant_id`, `log_id`, `value`, and the record's `id`), in
+     * step with every write to the record; read it with `session.table('<table>__<name>')`. Only for `string` fields.
+     */
+    indexedList?: boolean;
 }
 
 /**
