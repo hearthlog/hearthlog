@@ -22,6 +22,15 @@ export function prepareAppendRequest(
         throw new Error(`Ledger batches are limited to ${MAX_BATCH_SIZE} events`);
     }
 
+    return appendEventsForBatch(events, currentVersions, requestId);
+}
+
+/** Preserve a batch for diagnostics or export even when Ledger cannot accept its size. */
+export function appendEventsForBatch(
+    events: readonly PendingBatchEvent[],
+    currentVersions: ReadonlyMap<string, number>,
+    requestId: string,
+): AppendEventsRequest {
     const nextVersions = new Map(currentVersions);
     const incomingEvents: IncomingEvent[] = events.map((event) => {
         if (!event.id) throw new Error('Every local event must have an ID before it enters the outbox');

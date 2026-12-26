@@ -291,7 +291,9 @@ export async function ensureTenant(
 	let accessAud: string | undefined;
 	let integrationsAud: string | undefined;
 	if (accessClient) {
-		const access = await ensureAccess(site, hostname, accessClient, options, infrastructure.accessSessionDuration);
+		// A site moved to its custom domain finds its application on the workers.dev address it had before.
+		const previousHostnames = infrastructure.domains?.site ? [`https://${site.id}.${infrastructure.workersDevDomain}`] : [];
+		const access = await ensureAccess(site, hostname, accessClient, options, infrastructure.accessSessionDuration, previousHostnames);
 		accessAud = access.aud;
 		integrationsAud = access.integrationsAud;
 		outcome.accessAud = accessAud;
@@ -359,6 +361,7 @@ async function ensureAccess(
 	client: CloudflareAccessClient,
 	options: Options,
 	sessionDuration?: string,
+	previousHostnames: readonly string[] = [],
 ): Promise<{ aud?: string; integrationsAud?: string }> {
 	const siteInput: AccessSiteInput = {
 		id: site.id,
@@ -366,11 +369,22 @@ async function ensureAccess(
 		hostname,
 		authorizedEmails: site.authorizedEmails,
 		integrations: site.integrations.map((integration) => integration.id),
+		previousHostnames,
 	};
 	const existingApps: ExistingAccessApp[] = await client.listApps();
 
-	// Pass 1: adopt the existing application or create it.
+	// Pass 1: adopt the existing application (moving it from a previous hostname) or create it.
 	const firstPass = planAccessApps([siteInput], existingApps, new Map());
+	const moveAction = firstPass.find((action) => action.kind === "move-app");
+	if (moveAction?.kind === "move-app") {
+		if (options.dryRun) {
+			console.log(`[dry-run] Would move Access application "${moveAction.name}" from ${moveAction.from} to ${moveAction.to}`);
+		} else {
+			const moved = await client.moveApp(moveAction.appId, moveAction.from, moveAction.to);
+			existingApps.splice(existingApps.findIndex((candidate) => candidate.id === moved.id), 1, moved);
+			console.log(`Site ${site.id}: moved Access application "${moved.name}" from ${moveAction.from} to ${moveAction.to}`);
+		}
+	}
 	const createAction = firstPass.find((action) => action.kind === "create-app");
 	let app = firstPass.find((action) => action.kind === "adopt-app");
 	if (createAction?.kind === "create-app") {
@@ -535,6 +549,16 @@ async function ensureIntegrationsAccess(
 	if (action.kind === "adopt-integrations-app") {
 		appId = action.appId;
 		aud = action.aud;
+	} else if (action.kind === "move-integrations-app") {
+		appId = action.appId;
+		aud = action.aud;
+		if (options.dryRun) {
+			console.log(`[dry-run] Would move Access application "${action.name}" from ${action.from} to ${action.to}`);
+		} else {
+			const moved = await client.moveApp(action.appId, action.from, action.to);
+			existingApps.splice(existingApps.findIndex((candidate) => candidate.id === moved.id), 1, moved);
+			console.log(`Site ${site.id}: moved Access application "${moved.name}" from ${action.from} to ${action.to}`);
+		}
 	} else {
 		if (options.dryRun) {
 			console.log(`[dry-run] Would create Access application "${action.name}" for ${action.domain}`);
@@ -719,20 +743,29 @@ export async function collectSecrets(
 	// The renderer's credential comes from the operator's environment; without one the renderer routes answer 503.
 	const rendererToken = process.env.INVOICE_RENDERER_TOKEN?.trim();
 	if (rendererToken) secrets.INVOICE_RENDERER_TOKEN = rendererToken;
-	Object.assign(secrets, extractionSecretsFromEnvironment(), moduleSecretsFromEnvironment(site.id, serverDeclarations(site.features ?? [])));
+	Object.assign(
+		secrets,
+		extractionSecretsFromEnvironment(),
+		geminiSecretsFromEnvironment(site.id),
+		moduleSecretsFromEnvironment(site.id, serverDeclarations(site.features ?? [])),
+	);
 	return secrets;
 }
 
-/** Site-scoped operator variables take precedence when provisioning several gateways. Values never enter generated files. */
+/**
+ * Site-scoped operator variables take precedence when provisioning several gateways. Values never enter generated files.
+ * A secret the module marks `optional` is set when supplied and skipped when not (the module works without it).
+ */
 export function moduleSecretsFromEnvironment(
     siteId: string,
-    servers: ReadonlyArray<{ secrets?: ReadonlyArray<{ name: string }> }>,
+    servers: ReadonlyArray<{ secrets?: ReadonlyArray<{ name: string; optional?: boolean }> }>,
     environment: Record<string, string | undefined> = process.env,
 ): Record<string, string> {
     const result: Record<string, string> = {};
     const suffix = siteId.toUpperCase().replace(/-/g, '_');
-    for (const server of servers) for (const { name } of server.secrets ?? []) {
+    for (const server of servers) for (const { name, optional } of server.secrets ?? []) {
         const value = environment[`${name}_${suffix}`]?.trim() || environment[name]?.trim();
+        if (!value && optional) continue;
         if (!value) throw new TenantConfigError(`Site ${siteId}: supply ${name}_${suffix} (or ${name}) in the operator environment before setting module secrets`);
         result[name] = value;
     }
@@ -750,6 +783,33 @@ function extractionSecretsFromEnvironment(): Record<string, string> {
 	if (apiKey) secrets.INVOICE_EXTRACTION_API_KEY = apiKey;
 	if (serviceAccount)
 		secrets.INVOICE_EXTRACTION_SERVICE_ACCOUNT = serviceAccount;
+	return secrets;
+}
+
+/**
+ * Shared Vertex AI / Gemini credentials for platform AI tasks. Site-scoped
+ * variables take precedence, falling back to shared GEMINI_* or existing
+ * VERTEX_* / INVOICE_EXTRACTION_* variables. Absent credentials are non-fatal
+ * (the AI task route answers 503 and the UI hides itself).
+ */
+export function geminiSecretsFromEnvironment(
+	siteId: string,
+	environment: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+	const secrets: Record<string, string> = {};
+	const suffix = siteId.toUpperCase().replace(/-/g, '_');
+	const apiKey =
+		environment[`GEMINI_API_KEY_${suffix}`]?.trim()
+		|| environment.GEMINI_API_KEY?.trim()
+		|| environment.VERTEX_API_KEY?.trim()
+		|| environment.INVOICE_EXTRACTION_API_KEY?.trim();
+	const serviceAccount =
+		environment[`GEMINI_SERVICE_ACCOUNT_${suffix}`]?.trim()
+		|| environment.GEMINI_SERVICE_ACCOUNT?.trim()
+		|| environment.VERTEX_SERVICE_ACCOUNT?.trim()
+		|| environment.INVOICE_EXTRACTION_SERVICE_ACCOUNT?.trim();
+	if (apiKey) secrets.GEMINI_API_KEY = apiKey;
+	if (serviceAccount) secrets.GEMINI_SERVICE_ACCOUNT = serviceAccount;
 	return secrets;
 }
 

@@ -11,7 +11,7 @@
         syncStatus,
         loadStoredLogSnapshot,
         runSyncCoordinator,
-        stopRealtime,
+        withLogSyncPaused,
     } from "@hearthlog/runtime/store/sync.svelte.js";
     import ConfirmDialog from "@hearthlog/ui/components/ConfirmDialog.svelte";
     import IconDeleteOutline from "~icons/mdi/delete-outline";
@@ -53,9 +53,10 @@
 
             // If we deleted the active log, clear it
             if (eventLogFilename.value === id) {
-                await stopRealtime();
-                await eventLogFilename.set("", "");
-                await loadStoredLogSnapshot(null, []);
+                await withLogSyncPaused(async () => {
+                    await eventLogFilename.set("", "");
+                    await loadStoredLogSnapshot(null, []);
+                });
                 await invalidateAllViews();
             }
 
@@ -123,10 +124,11 @@
 
         try {
             status = `Loading log "${selectedLog.name}"...`;
-            await stopRealtime();
-            await eventLogFilename.set(selectedLog.id, selectedLog.name);
+            await withLogSyncPaused(async () => {
+                await eventLogFilename.set(selectedLog.id, selectedLog.name);
 
-            await loadStoredLogSnapshot(selectedLog.id, []);
+                await loadStoredLogSnapshot(selectedLog.id, []);
+            });
             await runSyncCoordinator("manual");
             await invalidateAllViews();
 

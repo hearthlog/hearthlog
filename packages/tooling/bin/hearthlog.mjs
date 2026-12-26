@@ -18,7 +18,7 @@ const [command, ...rest] = process.argv.slice(2);
 
 // The native shell: the tool is a file of @hearthlog/native, found from the site, and every one of them reads the
 // site's generated files, so the build runs first (it does nothing when they are current).
-const native = { 'apple:mac': 'mac.js', 'apple:ios': 'ios.js', 'apple:resign': 'resign.js', 'apple:test': 'swift-checks.js', 'apple:engine': 'engine.js' }[command];
+const native = { 'apple:mac': 'mac.js', 'apple:ios': 'ios.js', 'apple:resign': 'resign.js', 'apple:test': 'swift-checks.js' }[command];
 if (native) {
     let tool;
     try {
@@ -29,6 +29,25 @@ if (native) {
     }
     const built = run([source('generate/build-generated.ts'), '--quiet']);
     process.exit(built === 0 ? run([tool, ...rest]) : built);
+}
+
+// Local MCP server: resolved from the site's `@hearthlog/mcp` dependency. The build's messages go to stderr so
+// `hearthlog mcp` (stdio JSON-RPC) never receives stray output on stdout.
+if (command === 'mcp') {
+    let cli;
+    try {
+        cli = createRequire(join(process.cwd(), 'package.json')).resolve('@hearthlog/mcp/cli.js');
+    } catch {
+        console.error('mcp needs @hearthlog/mcp: add it to this site\'s dependencies.');
+        process.exit(1);
+    }
+    const siteFlag = rest.indexOf('--site');
+    const site = siteFlag >= 0 ? rest[siteFlag + 1] : undefined;
+    const env = { ...process.env, ...(site ? { VITE_STOR_TENANT: site } : {}) };
+    const built = spawnSync(process.execPath, [tsx, source('generate/build-generated.ts'), '--quiet'], { stdio: ['inherit', 2, 'inherit'], env }).status ?? 1;
+    if (built !== 0) process.exit(built);
+    const status = spawnSync(process.execPath, [tsx, cli, ...rest], { stdio: 'inherit', env }).status ?? 1;
+    process.exit(status);
 }
 
 // The deploy tools read the site's generated files, so each starts with the build (which does nothing when they are
@@ -62,7 +81,6 @@ const entry = {
     init: 'init/init.ts',
     export: 'init/export-tenant.ts',
     'check-module': 'init/check-module.ts',
-    'apple:types': 'native/apple-types.ts',
     lock: 'tenants/module-lock.ts',
     'gallery-public:build': 'public-workers/build-gallery-public.ts',
     artifact: 'deploy/artifact.ts',

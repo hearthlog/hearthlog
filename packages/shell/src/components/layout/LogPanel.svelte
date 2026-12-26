@@ -6,6 +6,7 @@
     import Button from '@hearthlog/ui/components/ui/Button.svelte';
     import Input from '@hearthlog/ui/components/ui/Input.svelte';
     import Select from '@hearthlog/ui/components/ui/Select.svelte';
+    import { tabIndicator } from '@hearthlog/ui/components/ui/tab-indicator.js';
     import LogHistory from '../history/LogHistory.svelte';
     import LogMap from '../history/LogMap.svelte';
     import LogTree from '../history/LogTree.svelte';
@@ -89,13 +90,16 @@
     $effect(() => {
         const scope = currentLogId;
         const nodes = shown;
+        // Busy spans draw slices of time; copied and own actions stay in separate slices.
+        const current = logs.find(log => log.id === scope);
+        const splitAt = current?.sourceLogId ? current.sourceVersion ?? 0 : null;
         void events.updatedAt;
         if (!show || !scope || view.tab !== 'history') return;
         let cancelled = false;
         void queryDatabase(async r => {
             const now = Date.now();
             const next = mapSpan(nodes, now, await r.history.newest());
-            return { next, rows: await r.history.points(next.start, next.end) };
+            return { next, rows: await r.history.points(next.start, next.end, splitAt) };
         }).then(({ next, rows }) => { if (!cancelled) { span = next; points = rows; } })
             .catch(() => { if (!cancelled) points = []; });
         return () => { cancelled = true; };
@@ -162,7 +166,7 @@
                 </p>
             {/if}
             <div class="flex items-center gap-2">
-                <div class="stor-segmented-control flex min-w-0 flex-1" role="group" aria-label="Show">
+                <div class="stor-segmented-control flex min-w-0 flex-1" role="group" aria-label="Show" {@attach tabIndicator}>
                     <button type="button" class="stor-segmented-option flex-1" aria-pressed={view.tab === 'history'} onclick={() => changeTab('history')}>History</button>
                     <button type="button" class="stor-segmented-option flex-1" aria-pressed={view.tab === 'logs'} onclick={() => changeTab('logs')}>Logs</button>
                 </div>

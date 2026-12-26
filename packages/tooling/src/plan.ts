@@ -14,7 +14,7 @@ export interface PlanModule {
 
 /** A name the tenant's Workers bind or create, with whether it holds data that must survive. */
 export interface PlannedResource {
-    kind: 'frontend-worker' | 'ledger-worker' | 'calendar-feed-worker' | 'public-worker' | 'r2-bucket' | 'ledger-app' | 'access-app';
+    kind: 'frontend-worker' | 'ledger-worker' | 'calendar-feed-worker' | 'public-worker' | 'r2-bucket' | 'ledger-app' | 'access-app' | 'custom-domain';
     name: string;
     /** Never deleted by apply, whatever the plan says. */
     stateful: boolean;
@@ -47,6 +47,10 @@ export interface PlanInput {
         ledgerAppName: string;
         /** Null: the site is served by the shared Ledger and buckets. */
         deployment: { resourcePrefix: string; accountId?: string } | null;
+        /** Custom domains of the site's own stack, by Worker name; empty for none. */
+        customDomains?: Array<{ worker: string; host: string }>;
+        /** False when the stack's Workers no longer answer on workers.dev. */
+        workersDev?: boolean;
     };
     modules: PlanModule[];
     resources: TenantResources;
@@ -122,14 +126,21 @@ export function planDeployment(input: PlanInput): DeploymentPlan {
         { kind: 'r2-bucket', name: `${resources.ledgerWorker}-archive`, stateful: true, billable: 'r2' },
         ...resources.buckets.map(({ bucket }): PlannedResource => ({ kind: 'r2-bucket', name: bucket, stateful: true, billable: 'r2' })),
         ...resources.publicWorkers.map((name): PlannedResource => ({ kind: 'public-worker', name, stateful: false, billable: 'workers' })),
+        ...(site.customDomains ?? []).map(({ worker, host }): PlannedResource => ({ kind: 'custom-domain', name: `${host} -> ${worker}`, stateful: false, billable: 'workers' })),
     ];
+    if (site.customDomains?.length) {
+        warnings.push('Custom domains need the API token to hold Zone: Read, Workers Routes: Edit, DNS: Edit, and SSL and Certificates: Edit on their zone, and no CNAME record may exist on a hostname yet');
+    }
+    if (site.workersDev === false) {
+        warnings.push('workers.dev is switched off: the old addresses stop answering on this deploy (bookmarks, installed apps, feed and share links, service clients)');
+    }
     if (dedicated) planned.unshift({ kind: 'ledger-worker', name: resources.ledgerWorker, stateful: true, billable: 'durable-objects' });
 
     const steps: PlannedStep[] = [
         { id: 'resources', summary: 'Create the buckets and the Access application (existing ones are kept)', mintsCredentials: false },
         ...(dedicated ? [{ id: 'ledger' as const, summary: `Deploy ${resources.ledgerWorker} and generate its administrator token and signing key once`, mintsCredentials: true }] : []),
         { id: 'ledger-app', summary: `Register the Ledger application "${site.ledgerAppName}" with the site's event policy and give the gateway its token (an existing application keeps its token and policy)`, mintsCredentials: true },
-        { id: 'frontend', summary: 'Build and deploy the gateway and the public Workers', mintsCredentials: false },
+        { id: 'frontend', summary: `Build and deploy the gateway and the public Workers${site.customDomains?.length ? ', attaching their custom domains' : ''}`, mintsCredentials: false },
         { id: 'verify', summary: 'Check that the origin is not served without signing in', mintsCredentials: false },
     ];
     return {

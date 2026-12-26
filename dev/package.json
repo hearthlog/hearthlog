@@ -56,7 +56,6 @@
     "calendar:public:smoke": "hearthlog build && tsx ../packages/tooling/src/public-workers/check-calendar-public-route.ts",
     "apple:ios": "hearthlog apple:ios",
     "apple:mac": "hearthlog apple:mac",
-    "apple:engine": "hearthlog apple:engine",
     "apple:test": "hearthlog apple:test",
     "apple:resign": "hearthlog apple:resign"
   },
@@ -66,6 +65,7 @@
     "@hearthlog/czech": "workspace:*",
     "@hearthlog/generated": "workspace:*",
     "@hearthlog/ledger": "workspace:*",
+    "@hearthlog/mcp": "workspace:*",
     "@hearthlog/native": "workspace:*",
     "@hearthlog/runtime": "workspace:*",
     "@hearthlog/sdk": "workspace:*",
@@ -98,7 +98,7 @@
     "date-fns": "^4.4.0",
     "idb": "^8.0.3",
     "kysely": "^0.29.6",
-    "sqlocal": "^0.18.0",
+    "sqlocal": "npm:@hearthlog/sqlocal@^0.19.0",
     "svelte": "^5.57.1",
     "svelte-check": "^4.7.6",
     "tailwindcss": "^4.3.3",
@@ -121,6 +121,7 @@
     "#generated/standard-commands": "./.generated/src/standard-commands.generated.ts",
     "#generated/standard-db": "./.generated/src/standard-db.generated.ts",
     "#generated/module-repositories": "./.generated/src/module-repositories.generated.ts",
+    "#generated/module-mcp": "./.generated/src/module-mcp.generated.ts",
     "#generated/modules": "./.generated/src/modules.generated.ts",
     "#generated/module-icons": "./.generated/src/module-icons.generated.ts",
     "#generated/event-schemas": "./.generated/src/event-schemas.generated.ts"

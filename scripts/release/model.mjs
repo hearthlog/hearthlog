@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseConcurrency } from '../../packages/tooling/src/deploy/async-utils.ts';
 
 export const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
 export const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
@@ -69,16 +70,19 @@ export function satisfies(target, range) {
 }
 
 export function parseArgs(argv) {
-    const options = { modules: {}, execute: false, merge: false, retryFailed: false };
+    const options = { modules: {}, execute: false, merge: false, retryFailed: false, jobs: 6 };
     const positional = [];
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
-        if (['--execute', '--merge', '--retry-failed'].includes(arg)) {
-            options[{ '--execute': 'execute', '--merge': 'merge', '--retry-failed': 'retryFailed' }[arg]] = true;
-        } else if (['--config', '--tenant', '--core', '--module'].includes(arg)) {
+        if (['--execute', '--merge', '--retry-failed', '--local'].includes(arg)) {
+            options[{ '--execute': 'execute', '--merge': 'merge', '--retry-failed': 'retryFailed', '--local': 'local' }[arg]] = true;
+        } else if (['--config', '--tenant', '--core', '--module', '--jobs'].includes(arg)) {
             const value = argv[++i];
             if (!value || value.startsWith('-')) throw new Error(`${arg} requires a value`);
-            if (arg === '--module') {
+            if (arg === '--jobs') {
+                if (!/^[0-9]+$/.test(value)) throw new Error('--jobs requires an integer between 1 and 32');
+                options.jobs = parseConcurrency(value);
+            } else if (arg === '--module') {
                 const match = /^([a-z][a-z0-9-]*)@(.*)$/.exec(value);
                 if (!match || options.modules[match[1]]) throw new Error(`Expected a unique name@version for --module: ${value}`);
                 version(match[2]);

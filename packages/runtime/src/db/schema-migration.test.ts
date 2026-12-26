@@ -12,6 +12,8 @@ import { getEntityDDLForTables } from '#generated/schema';
 import { moduleTables } from './module-projections.js';
 import { MODULE_PROJECTIONS } from '#generated/modules';
 import { SCHEMA_VERSION } from './schema-version.js';
+import { lastLocalSequence, pendingDdlEvents } from './event-reads.js';
+import { CORE_TABLE_DDLS, SCHEMA_META_DDL, SUPPORT_SCHEMA_FINGERPRINT } from './schema.js';
 
 interface KyselySqliteStatement {
     readonly reader: boolean;
@@ -227,6 +229,55 @@ describe.skipIf(!moduleTable)('ensureCoreSchema', () => {
         expect(sqlite.prepare('SELECT COUNT(*) AS n FROM raw_events').get()).toEqual({ n: 1 });
         expect(sqlite.prepare('SELECT request_body FROM outbox_operations').get()).toEqual({ request_body: '{"unsent":true}' });
     });
+});
+
+/** A database as the browser opens it: the connection's init DDL has run, nothing else. */
+function createCurrentFixture(): { database: Kysely<Database>; sqlite: DatabaseSync } {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(SCHEMA_META_DDL);
+    for (const ddl of CORE_TABLE_DDLS) sqlite.exec(ddl);
+    return { database: createKyselyDatabase(sqlite), sqlite };
+}
+
+describe('reads on every save and start', () => {
+    it('use an index instead of walking the log', async () => {
+        const { database, sqlite } = createCurrentFixture();
+        openDatabases.push(database);
+        await ensureCoreSchema(context, database, new Set(['calendar_events']));
+        const plan = (query: { sql: string; parameters: readonly unknown[] }) => sqlite.prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
+            .all(...query.parameters as SQLInputValue[]).map((row) => String(row.detail)).join('\n');
+
+        expect(plan(lastLocalSequence(database, context).compile())).toContain('idx_raw_events_scope_sequence');
+        const pending = plan(pendingDdlEvents(database, context).compile());
+        expect(pending).toContain('idx_raw_events_pending_ddl');
+        expect(pending).not.toContain('TEMP B-TREE');
+    });
+});
+
+describe('support schema fast path', () => {
+    const coreApproved = new Set<string>();
+
+    it('changes nothing in sqlite_master on a current database, and repairs a missing support object', async () => {
+        const { database, sqlite } = createCurrentFixture();
+        openDatabases.push(database);
+        await ensureCoreSchema(context, database, coreApproved);
+        const schemaVersion = () => Number(sqlite.prepare('PRAGMA schema_version').get()!.schema_version);
+
+        const before = schemaVersion();
+        await ensureCoreSchema(context, database, coreApproved);
+        expect(schemaVersion()).toBe(before);
+
+        sqlite.exec('DROP VIEW projection_events');
+        await ensureCoreSchema(context, database, coreApproved);
+        expect(sqlite.prepare(`SELECT name FROM sqlite_master WHERE type = 'view'`).all())
+            .toEqual([{ name: 'projection_events' }]);
+
+        sqlite.exec(`UPDATE schema_meta SET value = 'older build' WHERE key = 'support-schema'`);
+        await ensureCoreSchema(context, database, coreApproved);
+        expect(sqlite.prepare(`SELECT value FROM schema_meta WHERE key = 'support-schema'`).get())
+            .toEqual({ value: SUPPORT_SCHEMA_FINGERPRINT });
+    });
+
 });
 
 /** Required (NOT NULL, no default) columns of a generated table, with a placeholder value each. */

@@ -5,4 +5,4 @@ export { default as DayPager } from '@hearthlog/ui/components/endless/DayPager.s
 export { default as EndlessList } from '@hearthlog/ui/components/endless/EndlessList.svelte';
 // The list's types live in the component's module script, which tsc cannot read; Svelte erases them.
 // @ts-expect-error tsc sees only a default export from a .svelte file
-export type { EndlessBlock, EndlessPosition, EndlessTarget, EndlessView } from '@hearthlog/ui/components/endless/EndlessList.svelte';
+export type { EndlessBehavior, EndlessBlock, EndlessPosition, EndlessTarget, EndlessView } from '@hearthlog/ui/components/endless/EndlessList.svelte';

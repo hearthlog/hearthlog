@@ -89,6 +89,12 @@ function validateIndexes(entities: EntityDef[]): void {
             ...entity.fields.map((field) => field.name),
         ]);
 
+        for (const field of entity.fields) {
+            if (field.indexedList && field.type !== 'string') {
+                throw new Error(`Entity ${entity.name}: only a string field can be an indexed list (${field.name})`);
+            }
+        }
+
         for (const index of entity.indexes ?? []) {
             if (!index.name) {
                 throw new Error(`Entity ${entity.name} has an index without a name`);

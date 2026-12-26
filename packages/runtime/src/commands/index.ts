@@ -1,4 +1,6 @@
 import { db, requireActiveContext } from '../db/index.js';
+import { pendingDdlEvents } from '../db/event-reads.js';
+import { indexActions } from '../history/action-index.js';
 import {
     applyMetaEvents,
     cacheEventId,
@@ -10,6 +12,7 @@ import type {
 } from '../event/types.js';
 import { commitLocalEventBatch, SubmissionMismatchError, submissionContent } from './local-commit.js';
 import { validateCommandEvents } from './validation.js';
+import { localStoreStatus, VOLATILE_STORAGE_MESSAGE } from '../store/local-store.svelte.js';
 import { loadArchivedHistory } from '../history/baseline.js';
 
 export { CommandValidationError, validateCommandEvents } from './validation.js';
@@ -41,6 +44,9 @@ export async function executeLocalCommand(
     eventOrEvents: ExtendedAppEvent | ExtendedAppEvent[],
     options: LocalCommandOptions = {},
 ): Promise<LocalCommandResult> {
+    if (localStoreStatus.storageType === 'memory' && import.meta.env.VITE_E2E !== '1') {
+        throw new Error(VOLATILE_STORAGE_MESSAGE);
+    }
     const events = Array.isArray(eventOrEvents) ? eventOrEvents : [eventOrEvents];
     validateCommandEvents(events);
 
@@ -147,6 +153,7 @@ async function applyPendingDdlEvents(
             .where('log_id', '=', context.logId)
             .where('id', 'in', [...metaEvents.map(event => event.id), ...schemaUndos])
             .execute();
+        await indexActions((query) => query.execute(db), context, [...metaEvents.map(event => event.id), ...schemaUndos]);
         return true;
     } catch (error) {
         console.error('[Command] Dynamic schema projection remains pending', error);
@@ -156,13 +163,7 @@ async function applyPendingDdlEvents(
 
 export async function retryPendingCommandProjections(): Promise<number> {
     const context = await requireActiveContext();
-    const rows = await db.selectFrom('raw_events')
-        .select(['id', 'type', 'timestamp', 'payload'])
-        .where('tenant_id', '=', context.tenantId)
-        .where('log_id', '=', context.logId)
-        .where('projection_state', '=', 'pending_ddl')
-        .orderBy('local_sequence', 'asc')
-        .execute();
+    const rows = await pendingDdlEvents(db, context).execute();
     let completed = 0;
 
     for (const row of rows) {

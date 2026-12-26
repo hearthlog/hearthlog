@@ -51,6 +51,14 @@
         "tooling"
       ]
     },
+    "mcp": {
+      "may": [
+        "contracts",
+        "runtime",
+        "sdk",
+        "tooling"
+      ]
+    },
     "tooling": {
       "may": [
         "contracts",

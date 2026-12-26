@@ -54,6 +54,16 @@ export function moduleImportProblem(specifier: string, file: string, moduleRoot:
             return "uses a browser-only package in Worker code";
         }
     }
+    // MCP tool modules run in Node without a browser or Svelte compiler.
+    if (file.includes(`${sep}src${sep}mcp${sep}`)) {
+        const MCP_SAFE = ["mcp", "data", "entities", "axis", "format"];
+        if (specifier.startsWith("@hearthlog/sdk/") && !MCP_SAFE.includes(specifier.slice("@hearthlog/sdk/".length))) {
+            return "pulls browser code into MCP code (use @hearthlog/sdk/mcp, data, entities, axis, or format)";
+        }
+        if (specifier === "svelte" || specifier.startsWith("svelte/") || specifier.startsWith("$app/") || specifier.startsWith("~icons/")) {
+            return "uses a browser-only package in MCP code";
+        }
+    }
     if (specifier.startsWith("@hearthlog/sdk/") || specifier === "@hearthlog/contracts") return null;
     // The framework: `redirect`, `error`, and the like.
     if (specifier === "@sveltejs/kit" && !file.includes(`${sep}src${sep}server${sep}`)) return null;

@@ -23,15 +23,22 @@ export function currentProjections(features: ReadonlySet<string>): Array<{ modul
         .map(({ module, version }) => ({ module, version }));
 }
 
-/** Modules whose stored projection differs from the running code; a missing row counts as the baseline. */
+/** The same modules at the version the local database holds; a missing row counts as the baseline. */
+export function recordedProjections(
+    stored: readonly ProjectionRow[],
+    current: ReadonlyArray<{ module: string; version: number }>,
+): Array<{ module: string; version: number }> {
+    const versions = new Map(stored.map((row) => [row.module_id, row.projection_version]));
+    return current.map(({ module }) => ({ module, version: versions.get(module) ?? BASELINE_PROJECTION_VERSION }));
+}
+
+/** Modules whose stored projection differs from the running code. */
 export function staleModules(
     stored: readonly ProjectionRow[],
     current: ReadonlyArray<{ module: string; version: number }>,
 ): string[] {
-    const versions = new Map(stored.map((row) => [row.module_id, row.projection_version]));
-    return current
-        .filter(({ module, version }) => (versions.get(module) ?? BASELINE_PROJECTION_VERSION) !== version)
-        .map(({ module }) => module);
+    const recorded = recordedProjections(stored, current);
+    return current.filter(({ version }, index) => recorded[index]!.version !== version).map(({ module }) => module);
 }
 
 /** The projection tables of the named modules: those of the entities of the features each module owns. */

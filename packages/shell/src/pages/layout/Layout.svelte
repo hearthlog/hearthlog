@@ -2,7 +2,7 @@
     import { onMount, tick, untrack } from "svelte";
     import { MediaQuery } from "svelte/reactivity";
     import { page } from "$app/state";
-    import { goto, beforeNavigate } from "$app/navigation";
+    import { goto, beforeNavigate, onNavigate } from "$app/navigation";
     import { installShortcuts } from "@hearthlog/shell/components/layout/shortcuts.js";
     import { eventLogFilename } from "@hearthlog/runtime/store/event-log.svelte.js";
     import {
@@ -15,10 +15,14 @@
     import LastChangeBar from "@hearthlog/shell/components/layout/LastChangeBar.svelte";
     import { SIDEBAR_WIDTH_KEY, readSidebarWidth } from "@hearthlog/shell/components/layout/sidebar-size.js";
     import LogCreateDrawer from "@hearthlog/shell/components/layout/LogCreateDrawer.svelte";
+    import ShortcutsDialog from "@hearthlog/shell/components/layout/ShortcutsDialog.svelte";
+    import Drawer from "@hearthlog/ui/components/Drawer.svelte";
+    import DataPlaceholder from "@hearthlog/ui/components/data/DataPlaceholder.svelte";
     import NotificationCenter from "@hearthlog/ui/components/NotificationCenter.svelte";
     import Announcer from "@hearthlog/ui/components/Announcer.svelte";
     import MovedBanner from "@hearthlog/shell/components/layout/MovedBanner.svelte";
     import { notify } from "@hearthlog/ui/state/notifications.svelte.js";
+    import { scrollEdge } from "@hearthlog/ui/utils/scroll-edge.js";
     import { recordTiming, measurementMetadata, beginNavigationTiming } from "@hearthlog/runtime/utils/perf.js";
     import { workspaceReadiness, workspaceIsReady } from "@hearthlog/ui/state/readiness.js";
     import ErrorPage from "../error/ErrorPage.svelte";
@@ -75,6 +79,7 @@
     let sidebarWidth = $state(readSidebarWidth(localStorage));
     let syncIssuesOpen = $state(false);
     let createLogDrawerOpen = $state(false);
+    let shortcutsOpen = $state(false);
     let SyncIssuesDrawer = $state<SyncIssuesDrawerComponent | null>(null);
     let syncIssuesLoadPromise: Promise<void> | null = null;
     let userEmail = $state(
@@ -108,7 +113,11 @@
     onMount(() => initializeAppearance(tenant.id));
 
     onMount(() => startup.startModules());
-    onMount(() => installShortcuts((href) => goto(href)));
+    let navigation: ReturnType<typeof NavBar>;
+    onMount(() => installShortcuts((href) => goto(navigation.sectionHref(href)), {
+        toggleSidebar: () => { if (expandable.current) toggleSidebar(); },
+        openShortcuts: () => { shortcutsOpen = true; },
+    }));
     onMount(() => startWorkspaceClock());
     onMount(() => startNativeShell({ toggleSidebar: () => toggleSidebar() }));
 
@@ -243,14 +252,26 @@
         };
     }
 
-    beforeNavigate(({ from, to, shallow }) => {
+    beforeNavigate((navigation) => {
+        const { from, to, shallow } = navigation;
         if (shallow) return;
         if (!from || !to || from.url.pathname === to.url.pathname && from.url.search === to.url.search) return;
 
         // A route that redirects at once (Finance's `/finance` to the current month) completes the navigation already in progress.
         const resolved = MODULE_ROUTES.find((route) => route.resolvesTo && route.path === from.url.pathname);
         if (resolved && matchesPattern(resolved.resolvesTo!, to.url.pathname) && from.url.search === to.url.search) return;
-        beginNavigationTiming();
+        beginNavigationTiming(navigation.type === "link" ? navigation.event.timeStamp : undefined);
+    });
+
+    onNavigate(({ to, shallow }) => {
+        if (shallow || !to) return;
+        const start = performance.now();
+        const metadata = measurementMetadata();
+        return () => {
+            recordTiming("ui", "routeTransition", performance.now() - start, {
+                ...metadata, baselineMetric: "routeTransition", route: to.url.pathname, kind: "navigation",
+            });
+        };
     });
 
     $effect(() => {
@@ -332,7 +353,12 @@
         document.documentElement.style.setProperty("--stor-sidebar-width", `${sidebarWidth}px`);
     });
 
-    // CSS keys on this attribute (page tabs, the page label), so it follows the form the sidebar is in.
+    $effect(() => {
+        try {
+            if (localStorage.getItem('stor:density') === 'compact') document.documentElement.dataset.density = 'compact';
+        } catch { /* Default spacing when storage is unavailable. */ }
+    });
+
     $effect(() => {
         document.documentElement.dataset.sidebarCollapsed = String(sidebarCollapsed);
     });
@@ -368,11 +394,13 @@
 
 <div
     data-stor-root
-    class="flex h-dvh w-full flex-col bg-[var(--stor-bg)] transition-[padding] duration-150 ease-out motion-reduce:transition-none {sidebarCollapsed
+    class="flex h-dvh w-full flex-col bg-[var(--stor-bg)] transition-[padding] duration-[var(--stor-dur-2)] ease-out motion-reduce:transition-none {sidebarCollapsed
         ? 'md:pl-20'
         : 'lg:pl-[var(--stor-sidebar-width)]'}"
 >
+    <a href="#stor-main-content" class="stor-skip-link">Skip to main content</a>
     <NavBar
+        bind:this={navigation}
         userEmail={userEmail}
         logs={logs.value}
         lineage={logs.lineage}
@@ -385,7 +413,7 @@
         syncErrorMessage={syncStatus.errorMessage}
         pendingUploads={syncStatus.pendingUploads}
         needsAttention={syncStatus.needsAttention}
-        offlineAvailable={offlineReadiness.phase === "available"}
+        offlineAvailable={offlineReadiness.phase === "available" && localStoreStatus.storageType !== "memory"}
         lastSyncedAt={syncStatus.lastSyncedAt}
         collapsed={sidebarCollapsed}
         onToggleCollapsed={toggleSidebar}
@@ -394,14 +422,26 @@
         onOpenSyncIssues={openSyncIssues}
         onSwitchLog={handleSwitchLog}
         onCreateLog={openCreateLogDrawer}
+        onOpenShortcuts={() => (shortcutsOpen = true)}
     />
 
     <main
+        id="stor-main-content"
+        tabindex="-1"
         data-stor-main
-        class="min-h-0 flex-1 overflow-y-auto pt-[var(--stor-mobile-header-height)] lg:pt-0"
+        {@attach scrollEdge({ threshold: 0, onChange: (scrolled) => document.documentElement.toggleAttribute("data-stor-scrolled", scrolled) })}
+        class="min-h-0 flex-1 overflow-y-auto pt-[var(--stor-mobile-header-height)] focus:outline-none lg:pt-0"
         data-page-fit={pageFitsScreen(page.url.pathname) ? "" : undefined}
     >
+        {#if localStoreStatus.storageType === "memory"}
+            <div class="m-2.5 rounded-xl bg-[var(--stor-surface-muted)] p-3 text-sm" role="alert">
+                Local storage is unavailable. You can browse this workspace. Saving requires persistent storage.
+            </div>
+        {/if}
         <MovedBanner />
+        <!-- The page head: a section page's PageHeader moves in here from 768px (see PageHeader), so every module's
+             tabs, actions and views sit in the same place with the same insets, and stay in view while the page scrolls. -->
+        <div class="stor-page-head" data-stor-page-head></div>
         {#if $workspaceReadiness.error}
             <ErrorPage error={$workspaceReadiness.error} />
         {:else}
@@ -419,6 +459,7 @@
     <LastChangeBar collapsed={sidebarCollapsed} logId={eventLogFilename.value} />
     <NotificationCenter />
     <Announcer />
+    <ShortcutsDialog show={shortcutsOpen} onClose={() => (shortcutsOpen = false)} />
     <LogCreateDrawer
         show={createLogDrawerOpen}
         onClose={() => createLogDrawerOpen = false}
@@ -430,8 +471,8 @@
             onClose={() => syncIssuesOpen = false}
         />
     {:else if syncIssuesOpen}
-        <div class="fixed inset-y-0 right-0 z-50 flex w-full max-w-md items-center justify-center border-l border-[var(--stor-border)] bg-white/95 text-sm font-medium text-stone-600 shadow-[var(--stor-elevation-3)]" role="status">
-            Loading sync issues…
-        </div>
+        <Drawer show={syncIssuesOpen} title="Sync issues" onClose={() => (syncIssuesOpen = false)}>
+            <DataPlaceholder rows={4} label="Loading sync issues" />
+        </Drawer>
     {/if}
 </div>

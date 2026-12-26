@@ -41,6 +41,8 @@ export type TabChangeKind =
 
 export interface TabChange extends TabScope {
     kind: TabChangeKind;
+    /** Types of the events a commit or ingest applied, so the receiver refreshes only pages that show them. */
+    eventTypes?: string[];
 }
 
 export function scopeKey(scope: TabScope): string {
@@ -112,7 +114,9 @@ function isTabChange(value: unknown): value is TabChange {
     return typeof change.tenantId === 'string'
         && typeof change.logId === 'string'
         && (change.kind === 'commit' || change.kind === 'ingest'
-            || change.kind === 'rebuild' || change.kind === 'schema');
+            || change.kind === 'rebuild' || change.kind === 'schema')
+        && (change.eventTypes === undefined
+            || (Array.isArray(change.eventTypes) && change.eventTypes.every((type) => typeof type === 'string')));
 }
 
 /** A channel never delivers to the tab that posted, so a handler cannot echo itself. */

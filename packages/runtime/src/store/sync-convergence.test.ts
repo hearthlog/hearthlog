@@ -13,6 +13,9 @@ const state = vi.hoisted(() => ({
     /** Runs as a conflict is raised: the other device's edit lands first. */
     onConflict: null as null | (() => void),
     rebuilds: 0,
+    /** Whether the fake Ledger accepts batched appends, and how many it received. */
+    appendBatches: false,
+    batchRequests: 0,
     maintenance: null as LogMaintenance | null,
     notifications: 0,
     realtimeEnabled: false,
@@ -23,6 +26,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../db/index.js', () => ({
     get db() { return state.database; },
     requireActiveContext: async () => state.context,
+    refreshQueryStatistics: async () => {},
 }));
 vi.mock('$app/navigation', () => ({ invalidate: async () => {} }));
 vi.mock('../runtime/page-data.svelte.js', () => ({ waitForPageUpdates: async () => {} }));
@@ -48,6 +52,10 @@ vi.mock('../event/rebuild.js', async () => ({
             await new EntityVersionTracker(state.database).updateVersionsFromEvents(events);
         },
     },
+    // Opening a log always rebuilds here, as before projections were tracked per log.
+    async projectionsCurrent() { return false; },
+    async markProjectionsCurrent() {},
+    async forgetProjections() {},
 }));
 vi.mock('../ledger/version-tracker-singleton.js', () => ({
     versionTracker: {
@@ -68,9 +76,11 @@ vi.mock('../event/index.js', async () => ({
 vi.mock('../ledger/index.js', async () => {
     const errors = await import('../ledger/errors.js');
     class TestLedgerClient {
+        async getLog() { return { headVersion: state.events.length }; }
         async getLogMaintenance() { return state.maintenance; }
         async getActionMetadataSupport() { return false; }
         async getWorkspaceRestoreSupport() { return false; }
+        async getSession() { return {}; }
         async getEventPage(_log: string, after: number) {
             state.readCursors.push(after);
             return state.events.filter(e => e.version > after).slice(0, 512);
@@ -81,12 +91,26 @@ vi.mock('../ledger/index.js', async () => {
             return {
                 on(name: string, handler: (...args: unknown[]) => void) { recorded.handlers.set(name, handler); return this; },
                 async open() { recorded.opens += 1; },
-                isReady() { return false; },
+                isReady() { return true; },
                 acknowledge() {},
                 pause() {},
                 close() {},
                 resetAfterVersion(version: number) { recorded.cursor = version; },
             };
+        }
+        async getAppendBatchSupport() { return state.appendBatches; }
+        async appendEventBatches(log: string, requests: AppendEventsRequest[]) {
+            state.batchRequests += 1;
+            const results: Array<{ ok: true; response: { newVersion: number; events: StoredEvent[] } } | { ok: false; error: Error }> = [];
+            for (const request of requests) {
+                try {
+                    results.push({ ok: true, response: await this.appendEvents(log, request) });
+                } catch (error) {
+                    results.push({ ok: false, error: error as Error });
+                    break;
+                }
+            }
+            return results;
         }
         async appendEvents(_log: string, request: AppendEventsRequest) {
             const appendError = state.appendError;
@@ -157,15 +181,19 @@ describe('real local persistence and sync convergence', () => {
             state.maintenance = checkpoint(count);
             return c;
         }
+        let clock = Date.now();
         async function syncOnce() {
             const baseline = await import('../history/baseline.js');
             const install = vi.spyOn(baseline, 'installBaseline').mockImplementation(async () => {});
+            // A caught-up device asks about maintenance at most hourly; each case stands for the next hourly check.
+            clock += 2 * 60 * 60 * 1000;
+            const now = vi.spyOn(Date, 'now').mockReturnValue(clock);
             try {
                 const { sync, syncStatus } = await import('./sync.svelte.js');
                 syncStatus.isOnline = true;
                 await sync();
                 return install.mock.calls.length;
-            } finally { install.mockRestore(); }
+            } finally { install.mockRestore(); now.mockRestore(); }
         }
         afterEach(() => { state.maintenance = null; });
 
@@ -176,6 +204,20 @@ describe('real local persistence and sync convergence', () => {
         it('leaves a small log alone', async () => {
             await caughtUp(100);
             expect(await syncOnce()).toBe(0);
+        });
+        it('downloads a short gap instead of a large snapshot, and installs the snapshot for a long one', async () => {
+            const behind = async (at: number) => {
+                await caughtUp(at);
+                state.events = Array.from({ length: 400 }, (_, i) => event(i + 1));
+                state.maintenance = checkpoint(390);
+                state.maintenance.checkpoint!.eventCount = 380;
+                state.readCursors = [];
+                return syncOnce();
+            };
+            expect(await behind(300)).toBe(0);
+            expect(state.readCursors).toEqual([300]);
+            expect(await behind(200)).toBe(1);
+            expect(await behind(0)).toBe(1);
         });
         it('waits while a restore or removal is still pending upload', async () => {
             const c = await caughtUp(400);
@@ -279,6 +321,83 @@ describe('real local persistence and sync convergence', () => {
         expect(b.sqlite.prepare('SELECT id,notes FROM calendar_events ORDER BY id').all())
             .toEqual(a.sqlite.prepare('SELECT id,notes FROM calendar_events ORDER BY id').all());
     });
+    it('needs no reprojection to acknowledge its own edit, and reprojects when another edit came first', async () => {
+        const { handleIncomingStoredEvents, projectEntityById } = await import('../event/handlers.js');
+        const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+        const { sync, syncStatus } = await import('./sync.svelte.js');
+        const update = (id: string, notes: string) => ({ id, type: 'CALENDAR_EVENT_UPDATED', timestamp: 5,
+            entityId: 'calendar_event:ce-1', payload: { id: 'ce-1', notes } });
+        const a = client();
+        state.events = [event(1)];
+        state.database = a.database;
+        await handleIncomingStoredEvents([...state.events]);
+        syncStatus.isOnline = true;
+
+        // Nothing came in between: the waiting edit is already what the record shows.
+        await commitLocalEventBatch({ database: a.database, context: state.context,
+            events: [update('mine-1', 'clean') as never], submissionId: 'clean', projectEntity: projectEntityById });
+        await sync();
+        expect(a.sqlite.prepare("SELECT notes FROM calendar_events WHERE id='ce-1'").get()).toEqual({ notes: 'clean' });
+
+        // Another device's edit of the same record is accepted first; this device's later one still wins.
+        await commitLocalEventBatch({ database: a.database, context: state.context,
+            events: [update('mine-2', 'mine') as never], submissionId: 'second', projectEntity: projectEntityById });
+        state.interleave = async () => {
+            const known = state.events.filter(stored => stored.entityId === 'calendar_event:ce-1');
+            state.events.push({ ...update('theirs', 'theirs'), version: state.events.length + 1,
+                entityVersion: Math.max(...known.map(stored => stored.entityVersion)) + 1 } as StoredEvent);
+        };
+        await sync();
+        await sync();
+        expect(syncStatus.hasError).toBe(false);
+        expect(a.sqlite.prepare("SELECT notes FROM calendar_events WHERE id='ce-1'").get()).toEqual({ notes: 'mine' });
+
+        // A device that downloads everything reads the same.
+        const fresh = client();
+        state.database = fresh.database;
+        await handleIncomingStoredEvents([...state.events]);
+        const read = (c: ReturnType<typeof client>) => c.sqlite.prepare('SELECT id, title, notes, updated_at FROM calendar_events ORDER BY id').all();
+        expect(read(a)).toEqual(read(fresh));
+    });
+    it('drains several queued saves in one batched append and converges', async () => {
+        const { handleIncomingStoredEvents, projectEntityById } = await import('../event/handlers.js');
+        const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+        const { sync, syncStatus } = await import('./sync.svelte.js');
+        const a = client();
+        state.events = [event(1)];
+        state.database = a.database;
+        await handleIncomingStoredEvents([...state.events]);
+        // Two saves of the same record and one new record, queued while offline.
+        const saves = [
+            { id: 'q1', type: 'CALENDAR_EVENT_UPDATED', timestamp: 2, entityId: 'calendar_event:ce-1', payload: { id: 'ce-1', notes: 'first' } },
+            { id: 'q2', type: 'CALENDAR_EVENT_UPDATED', timestamp: 3, entityId: 'calendar_event:ce-1', payload: { id: 'ce-1', notes: 'second' } },
+            { ...event(3), id: 'q3', timestamp: 4 },
+        ];
+        for (const [index, save] of saves.entries()) {
+            await commitLocalEventBatch({ database: a.database, context: state.context,
+                events: [save as never], submissionId: `queued-${index}`, projectEntity: projectEntityById });
+        }
+        state.appendBatches = true;
+        state.batchRequests = 0;
+        syncStatus.isOnline = true;
+        try {
+            await sync();
+        } finally {
+            state.appendBatches = false;
+        }
+        expect(syncStatus.hasError).toBe(false);
+        expect(state.batchRequests).toBe(1);
+        // The second save of ce-1 was prepared on the version the first one left.
+        expect(state.events.map(stored => [stored.id, stored.version, stored.entityVersion])).toEqual([
+            ['event-1', 1, 1], ['q1', 2, 2], ['q2', 3, 3], ['q3', 4, 1]]);
+        expect(a.sqlite.prepare("SELECT status FROM outbox_operations ORDER BY created_at").all().map(row => row.status))
+            .toEqual(['synced', 'synced', 'synced']);
+        const fresh = client();
+        state.database = fresh.database;
+        await handleIncomingStoredEvents([...state.events]);
+        const read = (c: ReturnType<typeof client>) => c.sqlite.prepare('SELECT id, title, notes FROM calendar_events ORDER BY id').all();
+        expect(read(a)).toEqual(read(fresh));
+    });
     it('parks an already-accepted upload without blocking later batches', async () => {
         const { projectEntityById } = await import('../event/handlers.js');
         const { commitLocalEventBatch } = await import('../commands/local-commit.js');
@@ -345,6 +464,28 @@ describe('real local persistence and sync convergence', () => {
             expect(row(a)).toEqual({ title: 'Mine', notes: '20' });
         });
 
+        it('recomputes only the rejected or merged records, leaving the rest of the read model alone', async () => {
+            const { LedgerServiceError } = await import('../ledger/errors.js');
+            const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+            const { projectEntityById } = await import('../event/handlers.js');
+            const { a, sync } = await conflictWith({ title: 'Mine' }, { payload: { id: 'ce-1', notes: '20' } });
+            state.rebuilds = 0;
+            state.events.push({ ...event(1), id: 'other', entityId: 'calendar_event:ce-9', version: state.events.length + 1,
+                payload: { id: 'ce-9', title: 'Other', eventDate: '2026-10-12' } });
+            await sync();
+            a.sqlite.exec("UPDATE calendar_events SET title = 'untouched' WHERE id = 'ce-9'");
+
+            await commitLocalEventBatch({ database: a.database, context: state.context,
+                events: [{ id: 'bad-edit', type: 'CALENDAR_EVENT_UPDATED', timestamp: 20, payload: { id: 'ce-1', title: 'Bad' } } as never],
+                submissionId: 'bad-edit', projectEntity: projectEntityById });
+            expect(row(a)).toEqual({ title: 'Bad', notes: '20' });
+            state.appendError = new LedgerServiceError('Invalid', 422, undefined, 'invalid_event_envelope');
+            await sync();
+            expect(row(a)).toEqual({ title: 'Mine', notes: '20' });
+            expect(a.sqlite.prepare("SELECT title FROM calendar_events WHERE id = 'ce-9'").get()).toEqual({ title: 'untouched' });
+            expect(state.rebuilds).toBe(0);
+        });
+
         it('parks a clash on one field with both values and sends nothing', async () => {
             const { a } = await conflictWith({ notes: '50', title: 'Mine' }, { payload: { id: 'ce-1', notes: '20' } });
             const { getSyncIssues } = await import('./sync-issues.js');
@@ -392,6 +533,63 @@ describe('real local persistence and sync convergence', () => {
             expect(row(a)).toBeUndefined();
         });
     });
+    it.each([17, 214, 8191])('converges after concurrent offline edits and duplicate delivery (seed %i)', async seed => {
+        const { handleIncomingStoredEvents, projectEntityById } = await import('../event/handlers.js');
+        const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+        const { sync, syncStatus } = await import('./sync.svelte.js');
+        const devices = [client(), client()];
+        let value = seed;
+        function pick(limit: number) {
+            value = (Math.imul(value, 1664525) + 1013904223) >>> 0;
+            return Math.floor(value / 2 ** 32 * limit);
+        }
+        state.events = Array.from({ length: 5 }, (_, i) => event(i + 1));
+        syncStatus.isOnline = true;
+        for (const device of devices) {
+            state.database = device.database;
+            await handleIncomingStoredEvents([...state.events]);
+        }
+        // Both editors start each round at the same cursor. Give each a distinct
+        // field so every edit has an unambiguous resolution in either upload order.
+        for (let round = 0; round < 6; round++) {
+            const shared = pick(5) + 1;
+            for (const [index, device] of devices.entries()) {
+                state.database = device.database;
+                const count = 1 + pick(4);
+                for (let i = 0; i < count; i++) {
+                    const id = `edit-${round}-${index}-${i}`;
+                    const target = i ? pick(5) + 1 : shared;
+                    const change = {
+                        id, type: 'CALENDAR_EVENT_UPDATED', timestamp: 100 + round * 10 + i,
+                        entityId: event(target).entityId,
+                        payload: { id: `ce-${target}`, [index ? 'title' : 'notes']: id },
+                    };
+                    await commitLocalEventBatch({ database: device.database, context: state.context,
+                        events: [change as never], submissionId: id, projectEntity: projectEntityById });
+                }
+            }
+            const first = pick(2);
+            for (const index of [first, 1 - first, first]) {
+                state.database = devices[index]!.database;
+                await sync();
+                expect(syncStatus).toMatchObject({ hasError: false, needsAttention: 0, pendingUploads: 0 });
+                const at = pick(state.events.length);
+                await handleIncomingStoredEvents(state.events.slice(at, at + 1 + pick(5)));
+            }
+        }
+        const fresh = client();
+        state.database = fresh.database;
+        await handleIncomingStoredEvents([...state.events]);
+        const read = (device: ReturnType<typeof client>) => ({
+            rows: device.sqlite.prepare('SELECT id, title, notes, updated_at FROM calendar_events ORDER BY id').all(),
+            versions: device.sqlite.prepare('SELECT entity_id, current_version, log_version FROM entity_versions ORDER BY entity_id').all(),
+            cursor: device.sqlite.prepare('SELECT downloaded_head_version, projected_head_version FROM log_sync_state').get(),
+            events: device.sqlite.prepare('SELECT id, log_version, sync_state FROM raw_events ORDER BY log_version').all(),
+        });
+        expect(new Set(state.events.map(entry => entry.id)).size).toBe(state.events.length);
+        for (const device of devices) expect(read(device)).toEqual(read(fresh));
+    });
+
     it('keeps a safe prefix through delayed and duplicate notifications', async () => {
         const { handleIncomingStoredEvents } = await import('../event/handlers.js');
         const a = client(); state.database = a.database;
@@ -603,6 +801,129 @@ describe('real local persistence and sync convergence', () => {
             await new Promise((resolve) => setTimeout(resolve, 200));
         });
 
+        it('catches up a warm device over the socket alone, without an event-page request', async () => {
+            const { runSyncCoordinator, stopRealtime, syncStatus } = await import('./sync.svelte.js');
+            const a = client(); state.database = a.database;
+            state.events = [event(1)]; state.readCursors = []; state.sockets = [];
+            syncStatus.isOnline = true;
+            await runSyncCoordinator('startup');
+            await stopRealtime();
+            expect(state.readCursors).toEqual([0]);
+            state.realtimeEnabled = true;
+            state.events.push(event(2));
+            syncStatus.lastSyncedAt = null;
+            syncStatus.isLedgerReachable = null;
+            const startup = runSyncCoordinator('startup');
+            await expect.poll(() => state.sockets.length).toBe(1);
+            const socket = state.sockets[0];
+            expect(socket.cursor).toBe(1);
+            expect(syncStatus).toMatchObject({ hasCompletedSync: false, lastSyncedAt: null, isLedgerReachable: null });
+            socket.handlers.get('open')!();
+            socket.handlers.get('event')!(event(2));
+            await expect.poll(() => a.sqlite.prepare('SELECT COUNT(*) AS n FROM raw_events').get()).toEqual({ n: 2 });
+            expect(syncStatus).toMatchObject({ hasCompletedSync: false, lastSyncedAt: null, isLedgerReachable: true });
+            expect((await import('./sync.svelte.js')).getSyncPhase()).toBe('syncing');
+            const { launch } = await import('./launch-history.js');
+            vi.spyOn(launch, 'claimFirstDownload').mockReturnValueOnce(true);
+            const note = vi.spyOn(launch, 'note');
+            socket.handlers.get('ready')!(2);
+            await startup;
+            expect(note).toHaveBeenCalledWith({ logVersionAtStart: 1, downloaded: 1 });
+            vi.restoreAllMocks();
+            expect(syncStatus.hasCompletedSync).toBe(true);
+            expect(syncStatus.lastSyncedAt).toBeInstanceOf(Date);
+            const confirmed = syncStatus.lastSyncedAt;
+            await runSyncCoordinator('visible');
+            expect(syncStatus.lastSyncedAt).toBe(confirmed);
+            expect(state.readCursors).toEqual([0]);
+        });
+
+        it.each(['visible', 'online'] as const)('shares a warm replay on %s and ignores a retired socket', async trigger => {
+            const { runSyncCoordinator, stopRealtime, syncStatus } = await import('./sync.svelte.js');
+            const a = client(); state.database = a.database;
+            state.events = [event(1)]; state.readCursors = []; state.sockets = []; state.realtimeEnabled = true;
+            syncStatus.isOnline = true;
+            await runSyncCoordinator('startup');
+            await expect.poll(() => state.sockets.length).toBe(1);
+            const retired = state.sockets[0];
+            await stopRealtime();
+            const resume = runSyncCoordinator(trigger);
+            const duplicate = runSyncCoordinator(trigger === 'visible' ? 'online' : 'visible');
+            await expect.poll(() => state.sockets.length).toBe(2);
+            const socket = state.sockets[1];
+            expect(socket.cursor).toBe(1);
+            expect(syncStatus.hasCompletedSync).toBe(false);
+            retired.handlers.get('event')!(event(2));
+            retired.handlers.get('resync_required')!(3, 'gap_too_large');
+            socket.handlers.get('ready')!(1);
+            await Promise.all([resume, duplicate]);
+            expect(syncStatus.hasCompletedSync).toBe(true);
+            expect(state.readCursors).toEqual([0]);
+            expect(a.sqlite.prepare('SELECT COUNT(*) AS n FROM raw_events').get()).toEqual({ n: 1 });
+        });
+
+        it('checks maintenance independently for tenants with the same log ID', async () => {
+            const { runSyncCoordinator, syncStatus } = await import('./sync.svelte.js');
+            const a = client(); state.database = a.database;
+            state.events = [event(1)]; state.readCursors = []; state.sockets = [];
+            syncStatus.isOnline = true;
+            await runSyncCoordinator('startup');
+            const original = state.context;
+            try {
+                state.context = { ...original, tenantId: 'other' };
+                await a.database.insertInto('log_sync_state').values({ tenant_id: 'other', log_id: original.logId,
+                    downloaded_head_version: 1, projected_head_version: 1, last_synced_at: null }).execute();
+                state.realtimeEnabled = true;
+                await runSyncCoordinator('visible');
+                expect(state.readCursors).toEqual([0, 1]);
+                expect(a.sqlite.prepare('SELECT value FROM schema_meta WHERE key = ?')
+                    .get('maintenance-checked:other:' + original.logId)).toBeDefined();
+            } finally {
+                state.context = original;
+            }
+        });
+
+        it('downloads before uploading offline edits on reconnect', async () => {
+            const { runSyncCoordinator, handleOffline, handleOnline, syncStatus } = await import('./sync.svelte.js');
+            const { projectEntityById } = await import('../event/handlers.js');
+            const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+            const a = client(); state.database = a.database;
+            state.events = [event(1)]; state.readCursors = []; state.sockets = [];
+            syncStatus.isOnline = true;
+            await runSyncCoordinator('startup');
+            await handleOffline();
+            await commitLocalEventBatch({ database: a.database, context: state.context,
+                events: [event(3) as never], submissionId: 'offline-save', projectEntity: projectEntityById });
+            state.events.push(event(2));
+            state.realtimeEnabled = true;
+            await handleOnline();
+            await expect.poll(() => state.sockets.length).toBe(1);
+            expect(state.readCursors).toEqual([0, 1]);
+            expect(state.sockets[0].cursor).toBe(3);
+            expect(state.events.map(row => row.id)).toEqual(['event-1', 'event-2', 'event-3']);
+            expect(syncStatus.hasCompletedSync).toBe(true);
+        });
+
+        it('falls back to HTTP at once when a warm socket closes before it is ready', async () => {
+            const { runSyncCoordinator, stopRealtime, syncStatus } = await import('./sync.svelte.js');
+            const a = client(); state.database = a.database;
+            state.events = [event(1)]; state.readCursors = []; state.sockets = [];
+            syncStatus.isOnline = true;
+            await runSyncCoordinator('startup');
+            await stopRealtime();
+            state.realtimeEnabled = true;
+            state.events.push(event(2));
+            syncStatus.lastSyncedAt = null;
+            syncStatus.isLedgerReachable = null;
+            const startup = runSyncCoordinator('startup');
+            await expect.poll(() => state.sockets.length).toBe(1);
+            state.sockets[0].handlers.get('close')!();
+            await startup;
+            expect(syncStatus.hasCompletedSync).toBe(true);
+            await expect.poll(() => a.sqlite.prepare('SELECT COUNT(*) AS n FROM raw_events').get()).toEqual({ n: 2 });
+            expect(state.readCursors).toEqual([0, 1]);
+        });
+
         it('returns to paginated HTTP recovery when the socket gap is too large', async () => {
             const { runSyncCoordinator, syncStatus } = await import('./sync.svelte.js');
             const a = client(); state.database = a.database;
@@ -621,4 +942,253 @@ describe('real local persistence and sync convergence', () => {
         });
     });
 
+});
+
+describe('sync architecture regression cases', () => {
+    const originalScope = state.context;
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        const { stopRealtime } = await import('./sync.svelte.js');
+        await stopRealtime();
+        state.context = originalScope;
+        state.realtimeEnabled = false;
+        state.appendError = null;
+    });
+
+    async function setup() {
+        const a = client();
+        state.database = a.database;
+        state.context = { ...originalScope, logId: 'A' };
+        state.events = [event(1)];
+        state.maintenance = null;
+        state.sockets = [];
+        state.realtimeEnabled = false;
+        state.appendBatches = false;
+        const { handleIncomingStoredEvents, projectEntityById } = await import('../event/handlers.js');
+        const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+        const { validateCommandEvents } = await import('../commands/validation.js');
+        const { getLedgerClient } = await import('../ledger/index.js');
+        const api = await import('./sync.svelte.js');
+        api.syncStatus.isOnline = true;
+        await handleIncomingStoredEvents([event(1)]);
+        const edit = (id: string) => ({
+            id, type: 'CALENDAR_EVENT_UPDATED', timestamp: 11,
+            entityId: event(1).entityId, payload: { id: 'ce-1', notes: id },
+        });
+        async function save(inputs: Array<StoredEvent | ReturnType<typeof edit>>, submissionId: string) {
+            const events = inputs as unknown as import('../event/types.js').ExtendedAppEvent[];
+            validateCommandEvents(events);
+            await commitLocalEventBatch({
+                database: a.database, context: state.context, events, submissionId, projectEntity: projectEntityById,
+            });
+        }
+        return { a, save, edit, api, ledger: getLedgerClient(), handleIncomingStoredEvents, projectEntityById };
+    }
+
+    it('never applies an HTTP page for A to B after a log switch', async () => {
+        const { a, api, ledger, handleIncomingStoredEvents } = await setup();
+        const scopeA = state.context;
+        const scopeB = { ...scopeA, logId: 'B' };
+        state.context = scopeB;
+        await handleIncomingStoredEvents([{ ...event(1), id: 'b-1' }]);
+        state.context = scopeA;
+        const started = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const page = vi.spyOn(ledger, 'getEventPage').mockImplementationOnce(async () => {
+            started.resolve();
+            await resume.promise;
+            return [event(2)];
+        });
+        const running = api.sync();
+        await started.promise;
+        await api.stopRealtime();
+        state.context = scopeB;
+        resume.resolve();
+        await running;
+        expect(page.mock.calls[0]?.slice(0, 2)).toEqual(['A', 1]);
+        expect.soft(a.sqlite.prepare("SELECT id FROM raw_events WHERE log_id='B' ORDER BY id").all()).toEqual([{ id: 'b-1' }]);
+        expect(a.sqlite.prepare("SELECT downloaded_head_version FROM log_sync_state WHERE log_id='B'").get())
+            .toEqual({ downloaded_head_version: 1 });
+    });
+
+    it('keeps a delayed append acknowledgement out of the newly selected log', async () => {
+        const { a, api, ledger, save, edit } = await setup();
+        await save([edit('a-save')], 'a-save');
+        const started = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const append = ledger.appendEvents.bind(ledger);
+        vi.spyOn(ledger, 'appendEvents').mockImplementationOnce(async (log, request) => {
+            const response = await append(log, request);
+            started.resolve();
+            await resume.promise;
+            return response;
+        });
+        const running = api.sync();
+        await started.promise;
+        state.context = { ...state.context, logId: 'B' };
+        resume.resolve();
+        await running;
+        expect(a.sqlite.prepare("SELECT id FROM raw_events WHERE log_id = 'B'").all()).toEqual([]);
+        expect(a.sqlite.prepare("SELECT log_version FROM raw_events WHERE id = 'a-save'").get()).toEqual({ log_version: null });
+    });
+
+    it('detects an offline edit to the same field even when catch-up learns of it before append', async () => {
+        const { api, save, edit, ledger } = await setup();
+        await save([edit('offline')], 'save');
+        state.events.push({ ...edit('other'), version: 2, entityVersion: 2 });
+        const append = vi.spyOn(ledger, 'appendEvents');
+        await api.sync();
+        expect.soft(append.mock.calls[0]?.[1].events[0]?.baseEntityVersion).not.toBe(2);
+        expect(api.syncStatus.needsAttention).toBe(1);
+    });
+
+    it('merges disjoint edits already downloaded during reconnect', async () => {
+        const { a, api, save, edit } = await setup();
+        await save([edit('offline')], 'offline');
+        const other = { ...edit('other'), payload: { id: 'ce-1', title: 'Remote title' } };
+        state.events.push({ ...other, version: 2, entityVersion: 2 });
+        await api.sync();
+        expect(api.syncStatus.needsAttention).toBe(0);
+        expect(a.sqlite.prepare("SELECT title, notes FROM calendar_events WHERE id = 'ce-1'").get())
+            .toEqual({ title: 'Remote title', notes: 'offline' });
+    });
+
+    it('keeps an oversized action from blocking later valid saves', async () => {
+        const { api, save, edit } = await setup();
+        const { CommandValidationError } = await import('../commands/validation.js');
+        try {
+            await save(Array.from({ length: 513 }, (_, i) => edit('n' + i)), 'large');
+        } catch (error) {
+            if (!(error instanceof CommandValidationError)) throw error;
+        }
+        await save([event(2)], 'small');
+        await api.sync();
+        await api.sync();
+        expect(state.events.map(row => row.id)).toContain('event-2');
+    });
+
+    it('parks oversized batches saved by earlier builds and drains independent changes', async () => {
+        const { a, api, save, edit, projectEntityById } = await setup();
+        const { commitLocalEventBatch } = await import('../commands/local-commit.js');
+        await commitLocalEventBatch({
+            database: a.database, context: state.context, projectEntity: projectEntityById, submissionId: 'legacy',
+            events: Array.from({ length: 513 }, (_, i) => edit(`legacy-${i}`)) as unknown as import('../event/types.js').ExtendedAppEvent[],
+        });
+        await save([event(2)], 'valid');
+        await api.sync();
+        expect(state.events.map(row => row.id)).toEqual(['event-1', 'event-2']);
+        expect(a.sqlite.prepare("SELECT last_error_code FROM outbox_operations WHERE status = 'needs_attention'").get())
+            .toEqual({ last_error_code: 'batch_too_large' });
+    });
+
+    it('exports queued work from an inactive log even before its first upload attempt', async () => {
+        const { save, a } = await setup();
+        const { exportPendingWork } = await import('./pending-work-transfer.js');
+        const logId = crypto.randomUUID();
+        const id = crypto.randomUUID();
+        const active = state.context;
+        state.context = { ...active, logId };
+        await save([{ ...event(2), id }], 'pending-elsewhere');
+        state.context = active;
+        const { file } = await exportPendingWork('https://old.example');
+        expect(a.sqlite.prepare("SELECT id FROM raw_events WHERE sync_state='pending'").all()).toEqual([{ id }]);
+        expect(file.operations.flatMap(op => op.request.events.map(e => e.id))).toContain(id);
+    });
+
+    it('replays dependent unprepared exports in order and reuses their request bodies', async () => {
+        const { a, save } = await setup();
+        const { exportPendingWork, importPendingWork } = await import('./pending-work-transfer.js');
+        const { VersionConflictError } = await import('../ledger/errors.js');
+        const logId = crypto.randomUUID();
+        const active = state.context;
+        state.context = { ...active, logId };
+        const firstId = crypto.randomUUID();
+        const secondId = crypto.randomUUID();
+        const create = { ...event(2), id: firstId };
+        await save([create], 'first');
+        await save([{
+            id: secondId, type: 'CALENDAR_EVENT_UPDATED', timestamp: 12, entityId: create.entityId,
+            payload: { id: 'ce-2', notes: 'second' },
+        }], 'second');
+        state.context = active;
+        const { file } = await exportPendingWork('https://old.example');
+        const ledger = (await import('../ledger/index.js')).getLedgerClient();
+        const calls: AppendEventsRequest[] = [];
+        const receipts = new Map<string, { newVersion: number; events: StoredEvent[] }>();
+        vi.spyOn(ledger, 'appendEvents').mockImplementation(async (_log, request) => {
+            calls.push(structuredClone(request));
+            const receipt = receipts.get(request.requestId);
+            if (receipt) return receipt;
+            const input = request.events[0]!;
+            const version = receipts.size;
+            if ((input.baseEntityVersion ?? 0) !== version) {
+                throw new VersionConflictError('Wrong base', { code: 'entity_conflict', entityId: input.entityId,
+                    currentEntityVersion: version, currentLogVersion: version });
+            }
+            const result = { newVersion: version + 1,
+                events: [{ ...input, timestamp: input.timestamp!, version: version + 1, entityVersion: version + 1 } as StoredEvent] };
+            receipts.set(request.requestId, result);
+            return result;
+        });
+        expect((await importPendingWork(file)).applied).toBe(2);
+        expect((await importPendingWork(file)).applied).toBe(2);
+        expect(calls.slice(2)).toEqual(calls.slice(0, 2));
+        expect(a.sqlite.prepare("SELECT count(*) AS count FROM raw_events WHERE log_id = ? AND sync_state = 'pending'").get(logId))
+            .toEqual({ count: 2 });
+    });
+
+    it.each(['gap_too_large', 'cursor_ahead'])('does not confirm incomplete HTTP recovery after %s', async reason => {
+        const { api, a } = await setup();
+        state.realtimeEnabled = true;
+        await api.runSyncCoordinator('manual');
+        await expect.poll(() => state.sockets.length).toBe(1);
+        const ahead = reason === 'cursor_ahead';
+        if (ahead) state.events = [];
+        state.sockets[0]!.handlers.get('resync_required')!(ahead ? 0 : 2, reason);
+        await expect.poll(() => api.syncStatus.hasError).toBe(true);
+        await api.sync();
+        expect(api.syncStatus.hasCompletedSync).toBe(false);
+        expect(api.getSyncPhase()).toBe('error');
+        expect(a.sqlite.prepare('SELECT id FROM raw_events').all()).toEqual([{ id: 'event-1' }]);
+        state.events = [event(1), event(2)];
+        await api.sync();
+        expect(api.getSyncPhase()).toBe('synced');
+        expect(a.sqlite.prepare('SELECT downloaded_head_version FROM log_sync_state').get())
+            .toEqual({ downloaded_head_version: 2 });
+    });
+
+    it('reopens live delivery after failed gap recovery followed by successful manual sync', async () => {
+        const { api, ledger } = await setup();
+        state.realtimeEnabled = true;
+        const startup = api.runSyncCoordinator('startup');
+        await expect.poll(() => state.sockets.length).toBe(1);
+        const socket = state.sockets[0]!;
+        state.events.push(event(2));
+        vi.spyOn(ledger, 'getEventPage').mockRejectedValueOnce(new TypeError('network'));
+        socket.handlers.get('resync_required')!(2, 'gap_too_large');
+        await startup;
+        await expect.poll(() => api.syncStatus.hasError).toBe(true);
+        await api.runSyncCoordinator('manual');
+        expect(api.syncStatus.hasError).toBe(false);
+        await expect.poll(() => state.sockets.some(s => s.cursor === 2 && s.opens > (s === socket ? 1 : 0))).toBe(true);
+    });
+
+    it('matches replay when an earlier edit is in backoff and the same field is saved again', async () => {
+        const { a, api, save, edit, projectEntityById } = await setup();
+        await save([edit('first')], 'first');
+        state.appendError = new TypeError('network');
+        await api.sync();
+        await save([edit('second')], 'second');
+        await api.sync();
+        const read = () => a.sqlite.prepare("SELECT notes FROM calendar_events WHERE id='ce-1'").get();
+        const before = read();
+        await a.database.transaction().execute(tx => projectEntityById(event(1).entityId, tx, state.context));
+        expect(before).toEqual(read());
+        expect(state.events.map(row => row.id)).toEqual(['event-1']);
+        a.sqlite.prepare("UPDATE outbox_operations SET next_retry_at = NULL WHERE status = 'failed'").run();
+        await api.sync();
+        expect(state.events.map(row => row.id)).toEqual(['event-1', 'first', 'second']);
+        expect(read()).toEqual({ notes: 'second' });
+    });
 });

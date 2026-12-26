@@ -58,6 +58,7 @@ export const MODULE_SOURCES_PATH = join(REPOSITORY_ROOT, ".generated", "module-s
 export const CATALOG_PATH = join(GENERATED_DIRECTORY, "src", "modules.generated.ts");
 export const ICONS_PATH = join(GENERATED_DIRECTORY, "src", "module-icons.generated.ts");
 export const REPOSITORIES_PATH = join(GENERATED_DIRECTORY, "src", "module-repositories.generated.ts");
+export const MCP_PATH = join(GENERATED_DIRECTORY, "src", "module-mcp.generated.ts");
 
 export interface LoadedModule {
     directory: string;
@@ -72,7 +73,7 @@ export function loadModuleAt(moduleDirectory: string): LoadedModule {
         throw new Error(`${manifest.id}: package.json name ${String(packageJson.name)} does not match ${manifest.package}`);
     }
     for (const route of manifest.routes) {
-        for (const file of [route.page, route.load, ...(manifest.layouts ?? []).flatMap((layout) => [layout.page, layout.load]), manifest.data?.definitions, manifest.data?.repositories, manifest.server?.entry, manifest.startup, manifest.native?.contract, manifest.native?.api].filter((value): value is string => Boolean(value))) {
+        for (const file of [route.page, route.load, ...(manifest.layouts ?? []).flatMap((layout) => [layout.page, layout.load]), manifest.data?.definitions, manifest.data?.repositories, manifest.server?.entry, manifest.startup, manifest.mcp].filter((value): value is string => Boolean(value))) {
             if (!existsSync(join(moduleDirectory, file))) throw new Error(`${manifest.id}: ${file} does not exist`);
         }
     }
@@ -151,10 +152,10 @@ function exportedStartup(manifest: ModuleManifest): string {
     return `${manifest.package}/${match[1]}.js`;
 }
 
-function exportedNative(manifest: ModuleManifest): string {
-    const match = /^\.\/src\/native\/(.+)\.ts$/.exec(manifest.native!.api);
-    if (!match) throw new Error(`${manifest.id}: native.api must live in src/native/`);
-    return `${manifest.package}/native/${match[1]}.js`;
+function exportedMcp(manifest: ModuleManifest): string {
+    const match = /^\.\/src\/mcp\/(.+)\.ts$/.exec(manifest.mcp!);
+    if (!match) throw new Error(`${manifest.id}: mcp must live in src/mcp/`);
+    return `${manifest.package}/mcp/${match[1]}.js`;
 }
 
 function exportedStyles(manifest: ModuleManifest): string {
@@ -190,6 +191,13 @@ export async function loadEntityDefinitions(modules: readonly LoadedModule[]): P
         if (JSON.stringify(loaded.ENTITY_DEFINITIONS) === undefined || !isDeepStrictEqual(JSON.parse(JSON.stringify(loaded.ENTITY_DEFINITIONS)), loaded.ENTITY_DEFINITIONS)) {
             throw new Error(`${manifest.id}: ENTITY_DEFINITIONS must be plain data (no functions, patterns, or undefined values)`);
         }
+        for (const row of loaded.ENTITY_DEFINITIONS) {
+            const keys = (row as { refreshKeys?: unknown }).refreshKeys;
+            if (keys !== undefined && (!Array.isArray(keys) || !keys.length ||
+                keys.some(key => !manifest.refreshKeys?.includes(key)))) {
+                throw new Error(`${manifest.id}: entity refreshKeys must be a non-empty subset of the module refreshKeys`);
+            }
+        }
         return loaded.ENTITY_DEFINITIONS;
     }));
     return lists.flat();
@@ -198,6 +206,8 @@ export async function loadEntityDefinitions(modules: readonly LoadedModule[]): P
 export function renderCatalog(modules: readonly LoadedModule[], entityDefinitions: readonly unknown[]): string {
     const features = modules.flatMap(({ manifest }) => manifest.features.map((feature) => ({ module: manifest.id, ...feature })));
     const refreshKeys = modules.flatMap(({ manifest }) => manifest.refreshKeys ?? []);
+    const refreshScopes = modules.flatMap(({ manifest }) => manifest.refreshKeys?.length
+        ? [{ module: manifest.id, keys: manifest.refreshKeys }] : []);
     const ids = features.map((feature) => JSON.stringify(feature.id));
     const sections = modules.flatMap(({ manifest }) => manifest.section ? [manifest.section] : []);
     const routes = modules.flatMap(({ manifest }) => manifest.routes.map((route) => ({
@@ -228,6 +238,9 @@ export function renderCatalog(modules: readonly LoadedModule[], entityDefinition
             `${JSON.stringify(features, null, 4)};`,
         "",
         `export const MODULE_REFRESH_KEYS: readonly \`\${string}:\${string}\`[] = ${JSON.stringify(refreshKeys)};`,
+        "",
+        "/** Each module's refresh keys: a change to the module's entities invalidates these and no other module's. */",
+        `export const MODULE_REFRESH_SCOPES: ReadonlyArray<{ module: string; keys: readonly string[] }> = ${JSON.stringify(refreshScopes, null, 4)};`,
         "",
         `export const MODULE_LOCAL_STORES: ReadonlyArray<{ database: string; label: string; fileStore?: string; kinds?: boolean }> = ${JSON.stringify(localStores, null, 4)};`,
         "",
@@ -326,21 +339,21 @@ export function renderModuleSources(modules: readonly LoadedModule[]): string {
 }
 
 /**
- * The native APIs of a tenant's modules, for the engine page a native app runs. They load on demand, so only the
- * engine page pays for them.
+ * The MCP tool modules of a tenant's enabled modules, loaded on demand by
+ * `@hearthlog/mcp` in Node (never imported into browser bundles).
  */
-export function renderNative(modules: readonly LoadedModule[]): string {
-    const apis = modules.filter(({ manifest }) => manifest.native);
+export function renderMcp(modules: readonly LoadedModule[]): string {
+    const providers = modules.filter(({ manifest }) => manifest.mcp);
     return [
-        `// AUTO-GENERATED by packages/tooling/src/compose/compose-modules.ts. Do not edit.`,
+        HEADER,
         "",
-        "import type { NativeApi } from '@hearthlog/sdk/native';",
+        "import type { McpModuleDefinition } from '@hearthlog/sdk/mcp';",
         "",
-        "/** Loads every composed module's native API (`native.api`). */",
-        "export async function loadNativeApis(): Promise<readonly NativeApi[]> {",
-        apis.length === 0
+        "/** Loads every composed module's MCP tool definition (`manifest.mcp`). */",
+        "export async function loadModuleMcpModules(): Promise<readonly McpModuleDefinition[]> {",
+        providers.length === 0
             ? "    return [];"
-            : `    return Promise.all([${apis.map(({ manifest }) => `import('${exportedNative(manifest)}')`).join(", ")}]).then((loaded) => loaded.map((module) => module.default as NativeApi));`,
+            : `    return Promise.all([${providers.map(({ manifest }) => `import('${exportedMcp(manifest)}')`).join(", ")}]).then((loaded) => loaded.map((module) => module.default as McpModuleDefinition));`,
         "}",
         "",
     ].join("\n");
@@ -382,7 +395,14 @@ export function renderRoute(manifest: ModuleManifest, route: ModuleManifest["rou
             "<Page {...props} />",
             "",
         ].join("\n"),
-        load: route.load ? `${HEADER}\nexport { load } from "${exportedEntry(manifest, route.load)}";\n` : null,
+        // A parent layout may read additional data, so keep its module-wide eviction policy.
+        load: !route.load ? null : manifest.layouts?.some(layout => layout.load)
+            ? `${HEADER}\nexport { load } from "${exportedEntry(manifest, route.load)}";\n`
+            : [HEADER,
+                'import { trackPageDependencies } from "@hearthlog/sdk/runtime";',
+                `import { load as loadPage } from "${exportedEntry(manifest, route.load)}";`,
+                'export const load = trackPageDependencies(loadPage);', '',
+            ].join('\n'),
     };
 }
 
@@ -461,6 +481,7 @@ export async function generateCatalog({ siteId, all = false, check = false }: Ca
         [CATALOG_PATH, renderCatalog(modules, await loadEntityDefinitions(modules))],
         [ICONS_PATH, renderIcons(modules)],
         [REPOSITORIES_PATH, renderRepositories(modules)],
+        [MCP_PATH, renderMcp(modules)],
     ]);
     if (!all) {
         outputs.set(gatewayModulesPath(siteId), renderGatewayModules(siteId, modules));
@@ -502,7 +523,6 @@ async function composeRoutes(): Promise<void> {
         }
     }
     await writeIfChanged(join(COMPOSED_ROUTES, "startup.ts"), renderStartup(selected));
-    await writeIfChanged(join(COMPOSED_ROUTES, "native.ts"), renderNative(selected));
     await writeIfChanged(MODULE_SOURCES_PATH, renderModuleSources(selected));
     console.log(`Composed ${selected.length} of ${modules.length} module(s) for ${site.id}: ${selected.map(({ manifest }) => manifest.id).join(", ") || "none"}.`);
 }

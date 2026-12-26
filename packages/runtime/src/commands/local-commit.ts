@@ -1,10 +1,12 @@
 import { schemaTombstoneIds } from '../event/schema-effects.js';
 import type { ActiveContext, Database } from '../db/index.js';
+import { lastLocalSequence } from '../db/event-reads.js';
 import { extractEntityId } from '../ledger/entity-id.js';
 import type { ExtendedAppEvent } from '../event/types.js';
 import { isMetaEntityEvent } from '../event/meta-entity-types.js';
 import { reconcileRestoredEvents } from '../history/legacy-replay.js';
 import { EVENTS_EXCISED, WORKSPACE_RESTORED } from '@hearthlog/contracts/history/replay-selection';
+import { indexIngestedActions } from '../history/action-index.js';
 import type { Kysely, Transaction } from 'kysely';
 
 export type ProjectEntity = (
@@ -86,15 +88,17 @@ export async function commitLocalEventBatch(
         const schemaUndos = await schemaTombstoneIds(tx, context, events);
         pendingDdlEventIds.push(...schemaUndos);
 
-        const maxSequence = await tx
-            .selectFrom('raw_events')
-            .select((eb) => eb.fn.max('local_sequence').as('max_sequence'))
-            .where('tenant_id', '=', context.tenantId)
-            .where('log_id', '=', context.logId)
-            .executeTakeFirst();
-        let nextSequence = Number(maxSequence?.max_sequence ?? 0);
+        let nextSequence = Number((await lastLocalSequence(tx, context).executeTakeFirst())?.last ?? 0);
         const affectedEntityIds = new Set<string>();
         let replayMembershipChanged = false;
+
+        const entityIds = [...new Set(events.map(extractEntityId).filter(Boolean))];
+        const accepted = entityIds.length === 0 ? [] : await tx.selectFrom('entity_versions')
+            .select(['entity_id', 'current_version'])
+            .where('tenant_id', '=', context.tenantId).where('log_id', '=', context.logId)
+            .where('entity_id', 'in', entityIds).execute();
+        const observed = Object.fromEntries(entityIds.map(id => [id, 0]));
+        for (const row of accepted) observed[row.entity_id] = row.current_version;
 
         await tx.insertInto('local_batches').values({
             id: batchId,
@@ -102,6 +106,7 @@ export async function commitLocalEventBatch(
             log_id: context.logId,
             status: 'pending',
             replacement_for: null,
+            observed_versions: JSON.stringify(observed),
         }).execute();
 
         for (const event of events) {
@@ -172,6 +177,7 @@ export async function commitLocalEventBatch(
         for (const entityId of affectedEntityIds) {
             await projectEntity(entityId, tx, context);
         }
+        await indexIngestedActions((query) => query.execute(tx), context, events.map((event) => ({ id: event.id, type: event.type })));
     });
 
     return {

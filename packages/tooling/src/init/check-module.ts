@@ -11,8 +11,9 @@
  * published yet.
  */
 
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -126,9 +127,18 @@ export function testConfig(directory: string, work: string): string {
     }
     const stub = join(work, "node_modules", "@hearthlog", "cloudflare", "src", "testing", "cloudflare-workers.ts");
     if (existsSync(stub)) alias.push({ find: "cloudflare:workers", replacement: stub });
+    const contracts = join(work, "node_modules", "@hearthlog", "contracts");
+    const extraAliases: string[] = [];
+    if (existsSync(join(contracts, "src", "index.ts"))) {
+        extraAliases.push(
+            `{ find: /^@hearthlog\\/contracts$/, replacement: ${JSON.stringify(join(contracts, "src", "index.ts"))} }`,
+            `{ find: /^@hearthlog\\/contracts\\/(?!package\\.json$)(.+)$/, replacement: ${JSON.stringify(`${join(contracts, "src")}/$1`)} }`,
+        );
+    }
     const options = JSON.stringify({ root: directory, resolve: { alias } }, null, 2).replace('"find": {}', '"find": /^\\$app\\/.*/');
+    const appendContracts = extraAliases.length ? `options.resolve.alias.push(${extraAliases.join(", ")});\n` : "";
     // The platform's `.svelte.ts` files use runes, which need the Svelte compiler.
-    return `import { svelte } from "@sveltejs/vite-plugin-svelte";\nconst options = ${options};\noptions.plugins = [svelte()];\noptions.test = { include: ["src/**/*.test.ts"], passWithNoTests: true, server: { deps: { inline: [/@hearthlog\\//] } } };\nexport default options;\n`;
+    return `import { svelte } from "@sveltejs/vite-plugin-svelte";\nconst options = ${options};\n${appendContracts}options.plugins = [svelte()];\noptions.test = { include: ["src/**/*.test.ts"], passWithNoTests: true, server: { deps: { inline: [/@hearthlog\\//] } } };\nexport default options;\n`;
 }
 
 /** Links the site's generated package where the platform packages, installed under the module, look for it; returns the link. */
@@ -141,14 +151,76 @@ function linkGenerated(directory: string, work: string): string {
     return link;
 }
 
+/**
+ * Lines the floating shell draws with space and shadow instead: a 1px border, a divider or a ring in the hairline, rule
+ * or border colour. A warning, not a failure, so older modules still check; tree lines, axes and swatch edges that
+ * need a line can ignore it.
+ */
+export function borderWarnings(directory: string): string[] {
+    const patterns = [
+        /border(?:-(?:top|bottom|left|right|block|inline))?:\s*1px\s+solid\s+var\(--stor-(?:hairline|rule|border)\b/,
+        /(?:^|[\s"'`{])(?:[\w:[\]&+>-]*:)?(?:border-[tblrxy]|border|divide-[xy])\s+(?:[\w:[\]&+>-]*:)?(?:border|divide)-\[var\(--stor-(?:hairline|rule|border)\)\]/,
+        /inset[ _]0[ _]0[ _]0[ _]1px[ _]var\(--stor-(?:hairline|border)\)/,
+    ];
+    const source = join(resolve(directory), "src");
+    if (!existsSync(source)) return [];
+    const warnings: string[] = [];
+    for (const entry of readdirSync(source, { recursive: true }) as string[]) {
+        if (!/\.(?:svelte|css)$/.test(entry)) continue;
+        readFileSync(join(source, entry), "utf8").split("\n").forEach((line, index) => {
+            if (patterns.some((pattern) => pattern.test(line))) warnings.push(`src/${entry}:${index + 1}`);
+        });
+    }
+    return warnings;
+}
+
+/**
+ * Lines where a module draws its own section navigation. PageHeader draws the section's pages from the manifest, so
+ * a module's own row would show them twice or in another place. A warning, so older modules still check.
+ */
+export function sectionTabWarnings(directory: string): string[] {
+    const patterns = [/\bsidebarTabs\b/, /stor-sidebar-owned-tabs/];
+    const source = join(resolve(directory), "src");
+    if (!existsSync(source)) return [];
+    const warnings: string[] = [];
+    for (const entry of readdirSync(source, { recursive: true }) as string[]) {
+        if (!/\.(?:svelte|css)$/.test(entry)) continue;
+        readFileSync(join(source, entry), "utf8").split("\n").forEach((line, index) => {
+            if (patterns.some((pattern) => pattern.test(line))) warnings.push(`src/${entry}:${index + 1}`);
+        });
+    }
+    return warnings;
+}
+
+// Only the coordinator supplies a key for an immutable module checkout and its
+// installed dependencies. The throwaway site resolves a second, independent lock.
+export function validationDigest(moduleKey: string, work: string, overrides: Record<string, string>): string {
+    const hash = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+    const inputs = ["package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "tenants.json"]
+        .map((file) => hash(readFileSync(join(work, file))));
+    const packages = Object.entries(overrides).map(([name, value]) =>
+        [name, value.startsWith("file:") ? hash(readFileSync(value.slice(5))) : value]);
+    return hash(JSON.stringify([moduleKey, hash(readFileSync(fileURLToPath(import.meta.url))), inputs, packages]));
+}
+
 export function checkModule(options: CheckModuleOptions): void {
     const work = options.work ? resolve(options.work) : mkdtempSync(join(tmpdir(), "hearthlog-check-module-"));
     try {
-        // The Swift types a native app builds against must match the native contract; a quick check, so it runs first.
-        run(process.execPath, [createRequire(import.meta.url).resolve("tsx/cli"), fileURLToPath(new URL("../native/apple-types.ts", import.meta.url)), resolve(options.directory), "--check"], resolve(options.directory));
         const name = assembleCheckSite({ directory: options.directory, work, overrides: options.overrides });
         console.log(`Checking ${name} in a throwaway site at ${work}`);
+        const borders = borderWarnings(options.directory);
+        if (borders.length) console.warn(`Warning: ${borders.length} line(s) draw a border or divider the floating shell replaces with space and shadow (AGENTS.md, Depth):\n  ${borders.slice(0, 20).join("\n  ")}${borders.length > 20 ? `\n  and ${borders.length - 20} more` : ""}`);
+        const sectionTabs = sectionTabWarnings(options.directory);
+        if (sectionTabs.length) console.warn(`Warning: ${sectionTabs.length} line(s) draw the module's own section tabs; list the pages as manifest children and PageHeader draws them (AGENTS.md, Navigation):\n  ${sectionTabs.slice(0, 20).join("\n  ")}`);
         run("pnpm", ["install", "--no-frozen-lockfile"], work);
+        const { HEARTHLOG_VALIDATION_CACHE: cache, HEARTHLOG_MODULE_KEY: key } = process.env;
+        const proof = cache && key && /^[a-f0-9]{64}$/.test(key)
+            ? join(cache, validationDigest(key, work, options.overrides ?? {}))
+            : undefined;
+        if (proof && existsSync(proof) && readFileSync(proof, "utf8") === key) {
+            console.log(`Reusing the successful site build and unit tests for ${name}.`);
+            return;
+        }
         run("pnpm", ["build"], work);
         console.log(`${name} composes into a site and builds.`);
         const config = join(work, "vitest.module.config.mjs");
@@ -161,6 +233,10 @@ export function checkModule(options: CheckModuleOptions): void {
             run(process.execPath, [vitest, "run", "--config", config], work);
         } finally {
             rmSync(link, { force: true });
+        }
+        if (proof && key) {
+            mkdirSync(dirname(proof), { recursive: true });
+            writeFileSync(proof, key, { mode: 0o600 });
         }
         console.log(`${name} passes its unit tests.`);
     } finally {

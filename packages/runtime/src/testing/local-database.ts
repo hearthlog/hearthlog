@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { Kysely, SqliteDialect } from 'kysely';
 import type { Database } from '../db/index.js';
 import { getEntityDDLForTables } from '#generated/schema';
+import { HISTORY_INDEX_DDL } from '../db/history-index-schema.js';
 
 /** Independent SQLite stores for persistence/convergence tests; no browser globals. */
 export function createLocalDatabase(tables: readonly string[] = ["calendar_events"]) {
@@ -47,6 +48,7 @@ export function createLocalDatabase(tables: readonly string[] = ["calendar_event
                 "log_id" TEXT NOT NULL,
                 "status" TEXT NOT NULL DEFAULT 'pending',
                 "replacement_for" TEXT,
+                "observed_versions" TEXT,
                 "created_at" TEXT DEFAULT (datetime('now')),
                 "updated_at" TEXT DEFAULT (datetime('now'))
             );
@@ -101,6 +103,7 @@ export function createLocalDatabase(tables: readonly string[] = ["calendar_event
                 "created_at" TEXT DEFAULT (datetime('now'))
             );
 
+    CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE sync_logs (id TEXT PRIMARY KEY, timestamp INTEGER, type TEXT, message TEXT, details TEXT);
     `);
     sqlite.exec(`
@@ -111,6 +114,7 @@ export function createLocalDatabase(tables: readonly string[] = ["calendar_event
         CREATE TABLE checkpoint_claims AS SELECT * FROM entity_versions WHERE 0;
     `);
     for (const ddl of getEntityDDLForTables(new Set(tables))) sqlite.exec(ddl);
+    for (const ddl of HISTORY_INDEX_DDL) sqlite.exec(ddl);
     const database = new Kysely<Database>({ dialect: new SqliteDialect({ database: {
         close: () => sqlite.close(),
         prepare(query: string) {

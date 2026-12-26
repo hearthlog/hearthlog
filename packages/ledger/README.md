@@ -82,7 +82,8 @@ Each application also carries an **event policy** (`GET|PUT /admin/v1/apps/<id>/
 `contracts` lists the modules whose event types it accepts (the core's always are;
 `EVENT_OWNERS` in `event-schemas.generated.ts` says which module defines each type),
 `dynamicEvents` says whether runtime-defined entity types are allowed, and
-`validation` (`report` or `enforce`) overrides the deployment's `EVENT_VALIDATION`.
+`validation` (`report` or `enforce`) overrides the deployment's `EVENT_VALIDATION`, and
+`autoSnapshots` (optional, off when absent) lets Ledger snapshot growing logs by itself (see below).
 An application created without a policy gets `{ contracts: null, dynamicEvents: false,
 validation: "enforce" }`; `pnpm -C dev ensure:tenant` creates a site's application with the
 modules the site ships. An application that predates policies has none and behaves
@@ -132,6 +133,16 @@ To rotate signing keys without immediately invalidating existing access
 tokens, set the old key and ID as `TOKEN_SIGNING_KEY_PREVIOUS` and
 `TOKEN_SIGNING_PREVIOUS_KEY_ID`, deploy the new current key, rotate app tokens,
 then remove the previous key after the coordinated window.
+
+## Batched appends
+
+`POST /logs/{logId}/appends` takes `{ requests: [...] }`, up to 64 ordinary append
+bodies, and applies them in order as if each had been sent alone: each keeps its own
+`requestId` receipt and version checks. It stops at the first request that fails and
+answers `{ results: [{ status, body }] }` with one entry per request it attempted, so a
+resend replays the same results. Sockets receive the accepted events once, after the
+batch. Sessions advertise it with the `append-batch-v1` capability; the frontend sends
+a queue of saves this way and falls back to single appends without it.
 
 ## Realtime protocol
 
@@ -195,6 +206,7 @@ Authenticated endpoints under `/logs/:logId`:
 - `POST /maintenance/step`: `{ requestId }`; runs one bounded step now (sharing any step already in flight) and restarts a
   job that stopped after repeated failures. Normally unnecessary: the Ledger advances jobs by itself (see below).
 - `GET /checkpoint?page=N`: one checksum-verified canonical replay chunk and its entity claims.
+- `GET /checkpoint?page=N&form=records`: one checksum-verified page of finished records, when the manifest lists `records`.
 
 From the development site, the same operation can run without an open browser:
 
@@ -208,9 +220,13 @@ Set `LEDGER_BASE_URL` and `LEDGER_AUTH_TOKEN` in the process environment; the CL
 Use `--request-id` to retry an explicit operation and `--once` for one bounded work step.
 
 A started job is carried to completion by the application object's alarm, with no caller or open browser. Each step
-works for a few seconds, folding source events into small per-entity replay slots (source versions only). The whole job's
-slots live in one private R2 object that is read and written once per step, so a snapshot costs a handful of SQL writes
-however many records the log holds. The retained events are then written as checksummed pages. Archiving rewrites each
+works for a few seconds, folding source events into small per-entity replay slots (source versions only). A step holds the
+slots of about 8,192 records at most and writes them as one private R2 object, a run, grouped by bucket; a record is always
+in the same bucket. Once the whole log is folded, the runs are merged one bucket at a time into the entity claims and the set
+of versions to keep. Memory per step therefore does not grow with the log, and a snapshot costs a handful of SQL writes
+however many records the log holds. The retained events are then written as checksummed pages, and once more as runs grouped by
+record, from which the last phase folds each record into its finished form. A run that cannot be read
+back, or work left by a version that stored it differently, starts the build again. Archiving rewrites each
 archived event row once (its payload moves to R2); the archived prefix is tracked per log rather than indexed per event. A later snapshot starts from the previous one's retained facts instead of re-reading
 archived history, unless a restore/removal marker has been added since. A failing step is retried with backoff; the
 error and attempt count stay visible, and after five attempts the job stops as `failed` until it is explicitly retried
@@ -226,11 +242,28 @@ reach into the baseline recover original history on demand. Existing HTTP event 
 through transparent archive hydration, and old socket cursors recover through HTTP rather than receiving
 payload placeholders. The SDK's server checkpoint reader lets Stash seed a cold media index from the same base.
 
+A snapshot holds the same state twice. Its event pages (`pages`) are the canonical form: later snapshots, server readers,
+the MCP server and older apps use them. Its record pages (`records` in the manifest) hold one finished record per entity,
+`[entityId, type, entityVersion, version, created, updated, payload]`, with the newest value of every payload key. Browsers
+install those, so a first start grows with the number of records and not with the length of the log. The values are the
+payload's own, not table rows: a device fills its tables from them with whatever module versions it has, so no release makes
+a snapshot stale. An entity that cannot be folded safely (a type this Ledger has no schema for, or events that do not all
+name the record their entity id does) keeps its events in the record pages. Record pages list only the claims that differ
+from an entity's last version there. A manifest without `records`, or a Ledger that refuses the form, means installing the
+event pages.
+
 `MAINTENANCE_DAILY_WRITES` defaults to `10000` per job (bounded to 128–100000), and
 `MAINTENANCE_DAILY_READS` defaults to `1000000` (bounded to 10000–1000000000). Jobs pause at either budget. Budgets use consumed SQL cursor
 counts and can overrun by one bounded step. Structured step logs include SQL rows, R2 operations/bytes, elapsed
 time and replay counts, without payloads or credentials. Other applications consume account quota too. The browser
-can be closed safely; the job continues on the server. No automatic snapshots or archive expiry run.
+can be closed safely; the job continues on the server. No archive expiry runs, and compaction is always manual.
+
+Snapshots can start by themselves: when an application's policy has `autoSnapshots: true`, an append that leaves the
+log `AUTO_SNAPSHOT_EVENTS` (default `5000`, bounded to 500–1000000) or more past its last verified snapshot starts a
+snapshot job, unless one is already running or the last failed less than a day ago. It runs under the same budgets
+and pauses as one started by hand. The switch is off by default; set `"autoSnapshots": true` on a site in
+`tenants.json` and apply it with `pnpm -C dev ensure:tenant -- --site <id> --apply-policy`, after one manual snapshot
+on that site's data has finished cleanly.
 Deleting a whole log uses bounded background cleanup of that log's private archive objects, after normal
 fork/deletion checks. Individual archived-history deletion is a separate future feature.
 
@@ -239,7 +272,7 @@ payloads into the existing portable format. A SQLite-only export returns `409 ar
 external checkpoint/archive objects are required, avoiding a misleading incomplete backup. Rollback after
 compaction needs a compatible reader or a full logical restore first.
 
-The first format bounds a single entity's replay state to about 1.5 MB and a job's work state to 64 MB and stores page descriptors in SQLite.
+The first format bounds the replay state one entity gathers in a step to about 1.5 MB and stores page descriptors in SQLite.
 Exceeding a snapshot work/metadata bound fails the job while source history stays readable. Measure maintenance
 work and storage on representative data; retained identity metadata still grows, and physical SQLite file size
 need not shrink immediately when payload space becomes reusable.

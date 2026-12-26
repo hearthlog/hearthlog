@@ -10,9 +10,11 @@ such as finance, invoices, and photos are modules, published as their own packag
 
 ## What it does
 
-- **Offline first.** The browser keeps the full event history and the read models in SQLite
-  (WebAssembly, in the browser's private file system). Every page works offline, and changes wait
-  in a durable outbox until the network returns.
+- **Offline first.** The browser keeps cached event history and read models in SQLite
+  (WebAssembly, in the browser's private file system). With persistent storage available, changes wait
+  in a durable outbox until the network returns. If storage falls back to memory, the app allows browsing
+  and disables local saves. Offline edits record the Ledger entity versions they were based on so sync
+  can surface conflicting edits after reconnecting.
 - **Event sourced.** Commands validate and append immutable events, and projections turn them into
   queryable tables. Nothing is edited in place, so history, authorship, and forks of a log are
   always available.
@@ -36,7 +38,12 @@ Browser (SvelteKit)
 ```
 
 HTTP is authoritative for append, replay, and recovery. WebSockets only deliver ordered live
-batches. The Ledger protocol is specified in
+batches and replay from the local cursor. On a warm launch the browser can show local data
+while it waits for replay. Sync completes when the device has applied the head announced by
+Ledger or finished HTTP catch-up. A socket that stays silent for ten seconds triggers recovery.
+A tab waiting for another tab’s realtime lock checks over HTTP after one second.
+
+The Ledger protocol is specified in
 [`packages/ledger/docs/`](packages/ledger/docs/), and [`packages/ledger/README.md`](packages/ledger/README.md)
 covers its event policy and backups.
 
@@ -68,6 +75,7 @@ publishes ICS feeds.
 | `@hearthlog/ledger` | The Ledger Worker: an Elysia app on SQLite Durable Objects, with its backup scripts |
 | `@hearthlog/tooling` | The `hearthlog` CLI: build, init, module locks, checks, and deployment |
 | `@hearthlog/native` | Optional Mac and iOS shells that open a deployed site (`hearthlog apple:mac`, `apple:ios`) |
+| `@hearthlog/mcp` | Optional local MCP server (`hearthlog mcp`) sharing the SQLite materialization engine on `node:sqlite`, syncing via `cloudflared` Cloudflare Access / Google OAuth, and exposing scoped read-only SQL, history, and module MCP tools over `stdio` |
 | `@hearthlog/czech` | Czech public holidays, working-time rules, and the flat-rate tax estimate |
 
 ## Starting a site
@@ -119,6 +127,27 @@ in `.wrangler/tenants/<id>/receipt.json`, so running it again resumes where it s
 deletes a bucket, a Ledger, or an Access application. Account values (the workers.dev domain, the
 Access team, the administrator email) are operator input in `deployment.json`, and secrets come
 from the environment.
+
+A site on its own stack can serve its Workers on custom domains in a Cloudflare zone of its account:
+
+```json
+"domains": {
+  "site": "app.example.com",
+  "calendarPublic": "cal.example.com",
+  "galleryPublic": "gallery.example.com",
+  "ledger": "ledger.example.com",
+  "workersDev": false
+}
+```
+
+Each named Worker is deployed as a Workers Custom Domain; Cloudflare creates the DNS record and
+certificate, so the deploy token also needs Zone: Read, Workers Routes: Edit, DNS: Edit, and SSL and
+Certificates: Edit on the zone. `domains.site` becomes the site's origin (and must agree with a
+`hostname` in `tenant.json`), and `ensure` moves the site's Access applications from its workers.dev
+address to it, keeping their audiences. `workersDev` (true when omitted) keeps the workers.dev
+addresses answering beside the domains; false switches them off, and then the site, the calendar
+feed, the Ledger and, with Gallery, the public Gallery each need a domain. Browser storage belongs
+to an origin, so devices sync from scratch on the new address.
 
 The site's repository deploys itself through `.github/workflows/deploy.yml`, which `init` writes.
 The workflow has a build job without secrets and a deploy job in a protected environment.
@@ -189,12 +218,18 @@ how to contribute.
 All packages share one version. To release, run the **Release** workflow from the Actions tab on
 `main` and enter the version. It sets that version on every package, runs the release checks, and
 commits and tags `v<version>`. After approval in the protected `npm` environment, it publishes
-through npm's trusted publishing, with provenance, and creates the GitHub release. Nothing runs
+the exact checked tarballs through npm's trusted publishing with provenance and creates the GitHub release. Nothing runs
 locally.
 
 For a coordinated core → modules → site upgrade, use the optional
 [workspace release coordinator](docs/releases.md). It validates the full site before core publication,
 opens downstream dependency PRs, and resumes across publishing and deployment steps.
+Core releases distribute checks across Actions runners and start private module and site
+validation locally as soon as the inspected tarballs are ready. Release promotes the same
+tarballs after both sides pass. Use `--local` to start with local candidate validation.
+Coordinated module tags and site deployments can reuse the successful PR build when the
+source tree and toolchain match. See the release guide for validation rules and timing data.
+Use `--jobs 1` for serial coordination.
 
 ## Security
 

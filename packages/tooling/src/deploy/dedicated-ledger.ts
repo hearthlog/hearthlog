@@ -32,9 +32,11 @@ export function requireDedicated(site: ResolvedSite): void {
     }
 }
 
+/** The Ledger's URL for the operator tools: its custom domain when the stack has one, else its workers.dev address. */
 export function dedicatedLedgerBaseUrl(site: ResolvedSite, shared: InfrastructureDefinition): string {
     requireDedicated(site);
     const own = infrastructureFor(site, shared);
+    if (own.domains?.ledger) return `https://${own.domains.ledger}`;
     return `https://${own.ledgerWorker}.${own.workersDevDomain}`;
 }
 

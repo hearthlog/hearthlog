@@ -39,6 +39,40 @@ export function suggestionBand(option: string, probability: number): SuggestionB
 export const MAX_DECISION_ITEMS = 50;
 /** Largest request body, in bytes. */
 export const MAX_DECISION_BODY_BYTES = 64 * 1024;
+/** Default request body cap for structured AI tasks (128 KiB). */
+export const DEFAULT_AI_TASK_BODY_BYTES = 128 * 1024;
+/** Hard upper bound for a structured AI task request body (512 KiB). */
+export const MAX_AI_TASK_BODY_BYTES = 512 * 1024;
+/** Default timeout for a structured AI task (30s). */
+export const DEFAULT_AI_TASK_TIMEOUT_MS = 30_000;
+/** Hard upper bound for a structured AI task timeout (60s). */
+export const MAX_AI_TASK_TIMEOUT_MS = 60_000;
+
+/** Named model tier for structured LLM tasks; concrete model IDs live in the Worker environment. */
+export type AiModelTier = 'flash' | 'pro';
+/** Safety threshold profile: `default` keeps provider defaults; `relaxed` disables configurable harm filters (for private adult/NSFW cataloging). */
+export type AiSafetyMode = 'default' | 'relaxed';
+/** JSON Schema subset accepted by Gemini `responseSchema`. */
+export type AiJsonSchema = Record<string, unknown>;
+
+export interface AiTaskUsage {
+    promptTokenCount: number;
+    candidatesTokenCount: number;
+    thoughtsTokenCount: number;
+    totalTokenCount: number;
+}
+
+export interface AiTaskResponse<TOutput = unknown> {
+    model: string;
+    result: TOutput;
+    usage: AiTaskUsage | null;
+}
+
+export interface AiStatusResponse {
+    decisions: boolean;
+    gemini: boolean;
+    enabled: AiCapability[];
+}
 
 /** The items a capability's module defines; the host only needs each to have an id. */
 export interface DecisionRequest {

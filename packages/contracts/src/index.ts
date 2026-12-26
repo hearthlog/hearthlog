@@ -13,6 +13,8 @@ export type NavGroup = 'Money' | 'Life' | 'Tools';
 export interface ModuleNavChild {
     id: string;
     label: string;
+    /** Name on a phone's page row, where the full one would not fit. */
+    shortLabel?: string;
     href: string;
     /** Query value (`tab=…`) that selects this child, or null for the default. */
     tab?: string | null;
@@ -92,6 +94,8 @@ export interface ModuleSection {
     children: Array<{
         id: string;
         label: string;
+        /** Name on a phone's page row, where the full one would not fit. */
+        shortLabel?: string;
         href: string;
         /** Shown when this feature is enabled; omit with `requiresRoute` for a combined page. */
         feature?: string;
@@ -144,12 +148,8 @@ export interface ModuleManifest {
     startup?: string;
     /** A browser file exporting `attention` (an `AttentionContribution`): navigation badges and figures, and native reminders. */
     attention?: string;
-    /**
-     * Functions native apps call over the engine bridge: `contract` (`defineNativeContract`, schemas only, loaded in
-     * Node to write the Swift types) and `api` (`implementNativeApi`, run in the engine page), both in `src/native/`;
-     * `swiftTypes` is where `hearthlog apple:types` writes the Swift for them.
-     */
-    native?: { contract: string; api: string; swiftTypes?: string };
+    /** Optional Node-only MCP tool module (`./src/mcp/<name>.ts`), loaded by `@hearthlog/mcp`. */
+    mcp?: string;
     /** A stylesheet (`./src/styles.css`) with the module's recipes; the host imports it after the shell's, only for tenants that enable the module. */
     styles?: string;
     /** Browser databases the module keeps files in, listed in the storage statistics. */
@@ -210,13 +210,18 @@ export interface ModuleServer {
     entry: string;
     /** Path prefixes the module's handler serves; the host dispatches them. May be empty (a module that only adds jobs or integrations). */
     routes?: string[];
-    /** The module runs a daily job (the gateway's `scheduled` handler). */
+    /** The module runs a daily job (the gateway's `scheduled` handler, on the site that sweeps the shared stack). */
     scheduled?: boolean;
+    /** The module runs an hourly job (`ServerModule.hourly`) on every site that enables it. */
+    hourly?: boolean;
     bindings?: ModuleBinding[];
     /** Worker variables, each copied from the tenant's infrastructure or from the module's own settings; an `optional` one is left out when unset. */
     vars?: ModuleVariable[];
-    /** Write-only Worker secrets supplied by the operator, never emitted into configuration or browser code. */
-    secrets?: Array<{ name: string }>;
+    /**
+     * Write-only Worker secrets supplied by the operator, never emitted into configuration or browser code. A deploy
+     * refuses to run without one, unless it is `optional`: then the module must work (or say it is not set up) without it.
+     */
+    secrets?: Array<{ name: string; optional?: boolean }>;
     /**
      * A file in `src/server/` whose default export is a `DevServerModule`. The Vite dev server hands it the
      * requests under `routes`; it is never bundled into a deployed gateway.
@@ -289,11 +294,22 @@ export type ModuleBinding =
 export interface ServerModule<TEnv = unknown> {
     id: string;
     routes: Array<{ prefix: string; handle(request: Request, env: TEnv): Promise<Response> }>;
-    scheduled?(env: TEnv): Promise<unknown>;
+    /** The daily job (manifest `server.scheduled`). */
+    scheduled?(env: TEnv, context: ServerJobContext): Promise<unknown>;
+    /** The hourly job (manifest `server.hourly`); the module decides inside it whether this hour has work. */
+    hourly?(env: TEnv, context: ServerJobContext): Promise<unknown>;
     /** AI decision capabilities the manifest declares (`aiCapabilities`), by id. */
     ai?: Record<string, AiCapabilityDefinition>;
+    /** Structured generative AI tasks (Gemini JSON schema) the manifest declares (`aiCapabilities`), by id. */
+    aiTasks?: Record<string, AiTaskDefinition<any, any>>;
     /** Handlers for the integration kinds the manifest declares (`integrationKinds`), by kind. */
     integrations?: Record<string, IntegrationHandler<TEnv>>;
+    /**
+     * Handlers for mail sent to an integration of one of the module's kinds, by kind. Mail reaches the gateway through
+     * Cloudflare Email Routing (a catch-all on a subdomain of the site's domain); the recipient `<integration id>@…`
+     * (or `<integration id>+anything@…`) names the integration.
+     */
+    email?: Record<string, EmailHandler<TEnv>>;
     /** Files a fork carries into its child log; omit when the module's files are shared by the whole app. */
     forkFiles?: FileContributor;
 }
@@ -307,6 +323,9 @@ export interface AiDecisionOption {
 /** A request the browser sent that is not valid; the host answers 400 with this message. */
 export class AiRequestError extends Error {}
 
+/** Model output failed the module's schema or grounding check; the host answers 502. */
+export class AiOutputError extends Error {}
+
 /** What the host needs from a module to run one AI decision capability. The browser sends data; the module builds the question and owns the options. */
 export interface AiCapabilityDefinition {
     /** The options the model may pick from; code owns them, so a model can never invent one. */
@@ -315,6 +334,37 @@ export interface AiCapabilityDefinition {
     parseItem(value: unknown): { id: string };
     /** The question for one parsed item. */
     question(item: { id: string }): { state: string; instructions: string };
+}
+
+/** Prompt + schema specification returned by an `AiTaskDefinition` for structured Gemini generation. */
+export interface AiTaskPromptSpec {
+    systemInstruction: string;
+    prompt: string;
+    responseSchema: Record<string, unknown>;
+    temperature?: number;
+    maxOutputTokens?: number;
+}
+
+/**
+ * What the host needs from a module to run one structured Gemini task.
+ * The browser sends domain data only; server code owns the prompt, JSON schema,
+ * safety profile, and output grounding validation.
+ */
+export interface AiTaskDefinition<TInput = unknown, TOutput = unknown> {
+    /** Model tier (`flash` default; `pro` for heavier reasoning). */
+    model?: 'flash' | 'pro';
+    /** Safety threshold profile (`default` keeps provider defaults; `relaxed` disables configurable filters). */
+    safety?: 'default' | 'relaxed';
+    /** Optional per-task request body byte cap (clamped to `MAX_AI_TASK_BODY_BYTES`). */
+    maxBodyBytes?: number;
+    /** Optional per-task model timeout in ms (clamped to `MAX_AI_TASK_TIMEOUT_MS`). */
+    timeoutMs?: number;
+    /** Validates the parsed JSON request body; throws `AiRequestError` on invalid input. */
+    parseInput(body: unknown): TInput;
+    /** Builds the system instruction, user prompt, and strict JSON `responseSchema`. */
+    buildPrompt(input: TInput): AiTaskPromptSpec;
+    /** Validates and normalizes the model's parsed JSON output against `input`; throws `AiOutputError` if unusable. */
+    parseOutput(raw: unknown, input: TInput): TOutput;
 }
 
 /** Field readers for `parseItem`: each throws `AiRequestError` with a fixed message. */
@@ -368,6 +418,52 @@ export interface IntegrationRequest<TEnv = unknown> {
 
 /** Returns the JSON the host sends back; throws `IntegrationRequestError` for a bad request. */
 export type IntegrationHandler<TEnv = unknown> = (request: IntegrationRequest<TEnv>) => Promise<unknown>;
+
+/**
+ * A configured integration as server code outside a request sees it: a job or an email handler. Its events are
+ * authored `service:<id>` in its one log, like an inbound integration's; it needs no service token.
+ */
+export interface ServerIntegration {
+    id: string;
+    kind: string;
+    logId: string;
+    /** As `IntegrationRequest.upsertEntity`, against this integration's log. */
+    upsertEntity(build: (base: number | undefined) => Promise<ServiceAppend>): Promise<'created' | 'updated'>;
+}
+
+/** What the host hands a module's job. */
+export interface ServerJobContext {
+    now: number;
+    /** The site's configured integrations of the kinds this module handles (in `integrations` or `email`); may be empty. */
+    integrations: ServerIntegration[];
+}
+
+/** One message as the email handler receives it. The host has already checked the size; nothing is stored. */
+export interface InboundEmail {
+    /** The envelope sender and recipient. */
+    from: string;
+    to: string;
+    headers: Headers;
+    /** The whole message (RFC 5322), at most `MAX_INBOUND_EMAIL_BYTES`. */
+    raw: Uint8Array;
+}
+
+export interface EmailRequest<TEnv = unknown> {
+    env: TEnv;
+    integration: ServerIntegration;
+    email: InboundEmail;
+    now: number;
+    /** Refuse the message: Email Routing bounces it to the sender with this reason. */
+    reject(reason: string): void;
+}
+
+export type EmailHandler<TEnv = unknown> = (request: EmailRequest<TEnv>) => Promise<void>;
+
+/** Bank statements arrive as PDF attachments; anything larger is refused before a handler runs. */
+export const MAX_INBOUND_EMAIL_BYTES = 10 * 1024 * 1024;
+
+/** The gateway's cron triggers; `scheduled` runs on the daily one, `hourly` on the hourly one. */
+export const GATEWAY_CRONS = { daily: '23 3 * * *', hourly: '17 * * * *' } as const;
 
 /** A fork event as file contributors see it: the stored event, with its log version. */
 export interface ForkHistoryEvent {
@@ -431,7 +527,7 @@ function entry(label: string, value: unknown): string {
 
 /** Validate one manifest; returns it typed. Throws ManifestError on the first problem. */
 export function validateManifest(value: unknown, source = 'hearthlog.module.json'): ModuleManifest {
-    const manifest = keys(source, value, ['$schema', 'manifestVersion', 'id', 'package', 'version', 'compatibility', 'features', 'routes', 'layouts', 'calendarIcons', 'section', 'redirects', 'data', 'projectionVersion', 'startup', 'attention', 'native', 'styles', 'localStores', 'aiCapabilities', 'integrationKinds', 'server', 'publicWorker', 'refreshKeys']);
+    const manifest = keys(source, value, ['$schema', 'manifestVersion', 'id', 'package', 'version', 'compatibility', 'features', 'routes', 'layouts', 'calendarIcons', 'section', 'redirects', 'data', 'projectionVersion', 'startup', 'attention', 'mcp', 'styles', 'localStores', 'aiCapabilities', 'integrationKinds', 'server', 'publicWorker', 'refreshKeys']);
     if (manifest.manifestVersion !== 1) fail(source, 'manifestVersion must be 1');
     const id = text(`${source} id`, manifest.id, MODULE_ID);
     text(`${source} package`, manifest.package, /^@[a-z0-9-]+\/[a-z0-9-]+$/);
@@ -454,9 +550,10 @@ export function validateManifest(value: unknown, source = 'hearthlog.module.json
         if (feature.nsfw && feature.mobilePrimary) fail(label, 'an nsfw feature cannot be a mobile tab');
         for (const [childIndex, child] of ((feature.children ?? []) as unknown[]).entries()) {
             const childLabel = `${label} children[${childIndex}]`;
-            const value = keys(childLabel, child, ['id', 'label', 'href', 'tab', 'badgeId']);
+            const value = keys(childLabel, child, ['id', 'label', 'shortLabel', 'href', 'tab', 'badgeId']);
             text(`${childLabel} id`, value.id, FEATURE_ID);
             text(`${childLabel} label`, value.label);
+            if (value.shortLabel !== undefined) text(`${childLabel} shortLabel`, value.shortLabel);
             text(`${childLabel} href`, value.href, /^\/[^\s]*$/);
         }
         for (const [shortcutIndex, shortcut] of ((feature.shortcuts ?? []) as unknown[]).entries()) {
@@ -499,7 +596,8 @@ export function validateManifest(value: unknown, source = 'hearthlog.module.json
         if (!['Money', 'Life', 'Tools'].includes(section.navGroup as string)) fail(label, 'navGroup must be Money, Life, or Tools');
         if (!Array.isArray(section.children) || section.children.length === 0) fail(label, 'children must not be empty');
         for (const [index, raw] of section.children.entries()) {
-            const child = keys(`${label} children[${index}]`, raw, ['id', 'label', 'href', 'feature', 'requiresRoute', 'secondary']);
+            const child = keys(`${label} children[${index}]`, raw, ['id', 'label', 'shortLabel', 'href', 'feature', 'requiresRoute', 'secondary']);
+            if (child.shortLabel !== undefined) text(`${label} children[${index}] shortLabel`, child.shortLabel);
             text(`${label} children[${index}] href`, child.href, ROUTE_PATH);
             if ((child.feature === undefined) === (child.requiresRoute === undefined)) fail(label, 'each child names a feature or a requiring route');
             if (child.feature !== undefined && !featureIds.includes(child.feature as string)) fail(label, `unknown feature "${String(child.feature)}"`);
@@ -525,14 +623,8 @@ export function validateManifest(value: unknown, source = 'hearthlog.module.json
     }
     if (manifest.startup !== undefined) entry(`${id} startup`, manifest.startup);
     if (manifest.attention !== undefined) entry(`${id} attention`, manifest.attention);
-    if (manifest.native !== undefined) {
-        const native = keys(`${id} native`, manifest.native, ['contract', 'api', 'swiftTypes']);
-        for (const key of ['contract', 'api'] as const) {
-            if (!/^\.\/src\/native\/[a-z0-9-]+\.ts$/.test(entry(`${id} native.${key}`, native[key]))) fail(id, `native.${key} must be a file in src/native/`);
-        }
-        if (native.swiftTypes !== undefined && text(`${id} native.swiftTypes`, native.swiftTypes, /^\.\/[A-Za-z0-9_./-]+\.swift$/).split('/').includes('..')) {
-            fail(id, 'native.swiftTypes must stay inside the module');
-        }
+    if (manifest.mcp !== undefined && !/^\.\/src\/mcp\/[a-z0-9-]+\.ts$/.test(entry(`${id} mcp`, manifest.mcp))) {
+        fail(id, 'mcp must be a file in src/mcp/');
     }
     if (manifest.styles !== undefined) text(`${id} styles`, manifest.styles, /^\.\/src\/[a-z0-9-]+\.css$/);
     for (const [index, raw] of ((manifest.localStores ?? []) as unknown[]).entries()) {
@@ -548,7 +640,10 @@ export function validateManifest(value: unknown, source = 'hearthlog.module.json
     }
     if (manifest.server !== undefined) {
         const label = `${id} server`;
-        const server = keys(label, manifest.server, ['entry', 'routes', 'scheduled', 'bindings', 'vars', 'secrets', 'dev']);
+        const server = keys(label, manifest.server, ['entry', 'routes', 'scheduled', 'hourly', 'bindings', 'vars', 'secrets', 'dev']);
+        for (const flag of ['scheduled', 'hourly'] as const) {
+            if (server[flag] !== undefined && typeof server[flag] !== 'boolean') fail(label, `${flag} must be a boolean`);
+        }
         if (!/^\.\/src\/server\/[A-Za-z0-9_-]+\.ts$/.test(entry(`${label} entry`, server.entry))) fail(label, 'entry must be a file in src/server/');
         if (server.dev !== undefined) {
             if (!/^\.\/src\/server\/[A-Za-z0-9_-]+\.ts$/.test(entry(`${label} dev`, server.dev))) fail(label, 'dev must be a file in src/server/');
@@ -606,8 +701,9 @@ export function validateManifest(value: unknown, source = 'hearthlog.module.json
             ...((server.vars ?? []) as Array<{ name: string }>).map(variable => variable.name),
         ]);
         for (const [index, raw] of ((server.secrets ?? []) as unknown[]).entries()) {
-            const secret = keys(`${label} secrets[${index}]`, raw, ['name']);
+            const secret = keys(`${label} secrets[${index}]`, raw, ['name', 'optional']);
             const name = text(`${label} secrets[${index}] name`, secret.name, /^[A-Z][A-Z0-9_]*$/);
+            if (secret.optional !== undefined && typeof secret.optional !== 'boolean') fail(label, `secrets[${index}] optional must be a boolean`);
             if (names.has(name) || /^(?:LEDGER(?:_|$)|CF_ACCESS_|STOR_|INVOICE_|AI(?:_|$)|CALENDAR_|ASSETS$|INTEGRATIONS$)/.test(name)) {
                 fail(label, `secret ${name} collides with an existing or reserved Worker binding`);
             }

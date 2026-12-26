@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { Kysely, SqliteDialect } from 'kysely';
 import type { Database } from '../db/index.js';
 import { getEntityDDLForTables } from '#generated/schema';
+import { listIndexDDL, listIndexesOf } from '../db/list-indexes.js';
 import { buildBulkProjectionSQL, projectEntitySet, PROJECTION_CONFIGS } from '../event/projection-builder.js';
 
 export type TestScope = { tenantId: string; logId: string };
@@ -43,6 +44,7 @@ export function createProjectionTestDatabase(options: { tables: readonly string[
     sqlite.exec(`CREATE TABLE checkpoint_events AS SELECT * FROM raw_events WHERE 0;
         CREATE VIEW projection_events AS SELECT * FROM raw_events UNION ALL SELECT * FROM checkpoint_events;`);
     for (const ddl of getEntityDDLForTables(new Set(options.tables))) sqlite.exec(ddl);
+    for (const index of listIndexesOf(new Set(options.tables))) for (const ddl of listIndexDDL(index)) sqlite.exec(ddl);
     if (options.history) {
         sqlite.exec(`ATTACH DATABASE ':memory:' AS history;`);
         for (const table of options.tables) sqlite.exec(`CREATE TABLE history."${table}" AS SELECT * FROM main."${table}" WHERE 0;`);

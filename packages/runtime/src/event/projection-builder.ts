@@ -8,8 +8,7 @@
  */
 
 import { sql, type RawBuilder, type Transaction } from 'kysely';
-import type { ActiveContext, Database } from '../db/index.js';
-import { requireActiveContext } from '../db/index.js';
+import type { ActiveContext, Database } from '../db/types.js';
 
 /**
  * Configuration for an entity field projection
@@ -23,6 +22,8 @@ export interface FieldConfig {
     cast?: string;
     /** Default value if null */
     default?: string | number | null;
+    /** The column is NOT NULL; a record that never received a value is not materialized. */
+    required?: boolean;
 }
 
 /**
@@ -33,8 +34,6 @@ export interface EntityProjectionConfig {
     entityName: string;
     /** Target table name (e.g., 'calendar_events') */
     tableName: string;
-    /** Entity ID field alias in CTEs (e.g., 'asset_id', 'tx_id') */
-    entityIdAlias: string;
     /** Event types to include in projection */
     eventTypes: string[];
     /** The 'removed' event type that marks entity deletion */
@@ -62,7 +61,17 @@ export interface ProjectionBuildOptions {
     boundary?: ProjectionBoundary;
     target?: ProjectionTarget;
     source?: ProjectionSource;
+    /** Leave out the records `buildRecordProjectionSQL` fills. */
+    exceptFinishedRecords?: boolean;
 }
+
+/**
+ * How a device keeps a snapshot's finished records in `checkpoint_events`: one row with the record's last type, versions
+ * and update time and its newest value of every payload key, and one with only its creation time when that is earlier.
+ * Any projection of the record's events reads them correctly; a bulk one can also read them directly.
+ */
+export const RECORD_ROW_PREFIX = 'record:';
+export const CREATED_ROW_PREFIX = 'created:';
 
 /** Quote a SQLite identifier. Values are never accepted as identifiers. */
 export function quoteIdentifier(identifier: string): string {
@@ -75,43 +84,16 @@ export function qualifiedIdentifier(schema: string | undefined, name: string): s
         : quoteIdentifier(name);
 }
 
-/**
- * Builds the field extraction expressions for the entity_events CTE. Each
- * field also records whether the payload names it: an explicit null clears a
- * value, while an omitted key leaves it unchanged.
- */
-function buildFieldExtractions(fields: FieldConfig[]): string {
-    return fields
-        .map(f => `json_extract(payload, '$.${f.payloadKey}') AS ${f.name},
-                    json_type(payload, '$.${f.payloadKey}') IS NOT NULL AS ${presenceColumn(f)}`)
-        .join(',\n                    ');
+/** A payload key as a SQL string. */
+function keyLiteral(field: FieldConfig): string {
+    return `'${field.payloadKey.replace(/'/g, "''")}'`;
 }
 
-function presenceColumn(field: FieldConfig): string {
-    return `__present_${field.name}`;
-}
-
-/**
- * Builds the FIRST_VALUE window function expressions for the 'w' CTE
- */
-function buildWindowFunctions(fields: FieldConfig[], entityIdAlias: string): string {
-    return fields
-        .map(f => `
-                    FIRST_VALUE(${f.name}) OVER (
-                        PARTITION BY ${entityIdAlias}
-                        ORDER BY ${presenceColumn(f)} DESC, (entity_version IS NULL) DESC, entity_version DESC, local_sequence DESC, timestamp DESC, id DESC
-                        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-                    ) AS final_${f.name}`)
-        .join(',');
-}
-
-/**
- * Builds the final SELECT field expressions with type casting and defaults
- */
-function buildFinalFields(fields: FieldConfig[]): string {
+/** Builds the final SELECT field expressions with type casting and defaults, from a field's value and the creation time. */
+function buildFinalFields(fields: FieldConfig[], valueOf: (field: FieldConfig) => string, createdTs: string): string {
     return fields
         .map(f => {
-            let expr = `final_${f.name}`;
+            let expr = valueOf(f);
             if (f.cast) {
                 expr = `CAST(${expr} AS ${f.cast})`;
             }
@@ -120,9 +102,9 @@ function buildFinalFields(fields: FieldConfig[]): string {
                 // Plain string literals should be quoted
                 const isSqlExpression = typeof f.default === 'string' && f.default.includes('(');
                 const deterministicTimeDefault = f.default === "date('now')"
-                    ? "date(created_ts/1000, 'unixepoch')"
+                    ? `date(${createdTs}/1000, 'unixepoch')`
                     : f.default === "datetime('now')"
-                        ? "datetime(created_ts/1000, 'unixepoch')"
+                        ? `datetime(${createdTs}/1000, 'unixepoch')`
                         : null;
                 const defaultVal = deterministicTimeDefault ?? (
                     typeof f.default === 'string' && !isSqlExpression
@@ -137,6 +119,18 @@ function buildFinalFields(fields: FieldConfig[]): string {
 }
 
 /**
+ * Required fields without a default that the record's events never set. Such a
+ * record has updates but no accepted creation (e.g. a cancel for an add that was
+ * never accepted, or an undone add), so it does not exist yet.
+ */
+function buildRequiredFilter(fields: FieldConfig[]): string {
+    return fields
+        .filter(f => f.required && (f.default === undefined || f.default === null))
+        .map(f => `\n          AND ${f.name} IS NOT NULL`)
+        .join('');
+}
+
+/**
  * Builds the INSERT column list and final SELECT column list (scoped projection rows)
  */
 function buildColumnLists(fields: FieldConfig[]): { insertCols: string; selectCols: string } {
@@ -148,10 +142,26 @@ function buildColumnLists(fields: FieldConfig[]): { insertCols: string; selectCo
             'log_id',
             'id',
             ...fieldNames,
-            "datetime(created_ts/1000, 'unixepoch') AS created_at",
-            "datetime(updated_ts/1000, 'unixepoch') AS updated_at",
+            "datetime(__created_ts/1000, 'unixepoch') AS created_at",
+            "datetime(__updated_ts/1000, 'unixepoch') AS updated_at",
         ].join(', '),
     };
+}
+
+const finishedRow = (row: string) => `${row}.id IN ('${RECORD_ROW_PREFIX}' || ${row}.entity_id, '${CREATED_ROW_PREFIX}' || ${row}.entity_id)`;
+
+/**
+ * Whether a finished record is all there is of it: no event names the same record, neither one stored since the snapshot
+ * (accepted or not) nor one the snapshot kept. Any other record is projected from its events and its finished row.
+ */
+function onlyFinished(row: string, config: EntityProjectionConfig, context: Pick<ActiveContext, 'tenantId' | 'logId'>): RawBuilder<unknown> {
+    const named = (table: string) => sql`SELECT json_extract(events.payload, '$.id') FROM ${sql.raw(table)} events
+        WHERE events.tenant_id = ${context.tenantId} AND events.log_id = ${context.logId}
+          AND events.type IN (${sql.join(config.eventTypes.map(type => sql`${type}`), sql`, `)})
+          AND json_extract(events.payload, '$.id') IS NOT NULL`;
+    // A finished record's id is the rest of its entity id, which is cheaper to read than its payload.
+    return sql`substr(${sql.raw(row)}.entity_id, instr(${sql.raw(row)}.entity_id, ':') + 1) NOT IN (
+        ${named('main.raw_events')} UNION ${named('main.checkpoint_events')} AND NOT (${sql.raw(finishedRow('events'))}))`;
 }
 
 /**
@@ -214,11 +224,12 @@ function buildProjectionSQL(
     options: ProjectionBuildOptions,
     entityId?: string | readonly string[],
 ): RawBuilder<unknown> {
-    const { tableName, entityIdAlias, eventTypes, removedEventType, fields } = config;
+    const { tableName, eventTypes, removedEventType, fields } = config;
     const { insertCols, selectCols } = buildColumnLists(fields);
-    const fieldExtractions = buildFieldExtractions(fields);
-    const windowFunctions = buildWindowFunctions(fields, entityIdAlias);
-    const finalFields = buildFinalFields(fields);
+    // `latest` holds one row per record and payload key: the value of the newest event that names the key. An explicit null
+    // there clears a field, while a key no event names has no row; both read as null.
+    const finalFields = buildFinalFields(fields, f => `MAX(CASE WHEN latest.__key = ${keyLiteral(f)} THEN latest.__value END)`, 'heads.__created_ts');
+    const payloadKeys = [...new Set(fields.map(keyLiteral))].join(', ');
     const eventTypeValues = eventTypes.map((eventType) => sql`${eventType}`);
     const entityFilter = entityId === undefined
         ? sql``
@@ -227,47 +238,55 @@ function buildProjectionSQL(
             : sql`AND entity_id IN (${sql.join(entityId)})`;
     const targetTable = sql.raw(qualifiedIdentifier(options.target?.schema, tableName));
 
+    // One sort ranks each record's events, one grouping keeps the newest value of every payload key. In `latest`, MIN()
+    // is the only aggregate, so SQLite reads `__value` from the row that has the minimum: the newest naming the key.
     return sql`
         INSERT INTO ${targetTable} (${sql.raw(insertCols)})
         ${buildCommonCTEs(context.tenantId, context.logId, options)},
-        entity_events AS (
+        ranked AS MATERIALIZED (
             SELECT
-                id,
+                json_extract(payload, '$.id') AS __record,
                 type,
                 timestamp,
-                entity_version,
-                local_sequence,
-                json_extract(payload, '$.id') AS ${sql.raw(entityIdAlias)},
-                ${sql.raw(fieldExtractions)}
+                payload,
+                ROW_NUMBER() OVER (
+                    PARTITION BY json_extract(payload, '$.id')
+                    ORDER BY (entity_version IS NULL) DESC, entity_version DESC, local_sequence DESC, timestamp DESC, id DESC
+                ) AS __rank
             FROM effective
             WHERE type IN (${sql.join(eventTypeValues, sql`, `)})
               ${entityFilter}
+              ${options.exceptFinishedRecords ? sql`AND NOT (${sql.raw(finishedRow('effective'))} AND ${onlyFinished('effective', config, context)})` : sql``}
         ),
-        w AS (
+        heads AS (
             SELECT
-                *,
-                MIN(timestamp) OVER (PARTITION BY ${sql.raw(entityIdAlias)}) AS created_ts,${sql.raw(windowFunctions)},
-                ROW_NUMBER() OVER (
-                    PARTITION BY ${sql.raw(entityIdAlias)}
-                    ORDER BY (entity_version IS NULL) DESC, entity_version DESC, local_sequence DESC, timestamp DESC, id DESC
-                ) AS rn
-            FROM entity_events
+                __record,
+                MIN(timestamp) AS __created_ts,
+                MAX(CASE WHEN __rank = 1 THEN timestamp END) AS __updated_ts
+            FROM ranked
+            GROUP BY __record
+            HAVING MAX(CASE WHEN __rank = 1 THEN type END) <> ${removedEventType}
+        ),
+        latest AS (
+            SELECT ranked.__record, field.key AS __key, field.value AS __value, MIN(ranked.__rank)
+            FROM ranked, json_each(ranked.payload) AS field
+            WHERE field.key IN (${sql.raw(payloadKeys)})
+            GROUP BY ranked.__record, field.key
         ),
         final AS (
             SELECT
                 ${context.tenantId} AS tenant_id,
                 ${context.logId} AS log_id,
-                ${sql.raw(entityIdAlias)} AS id,
+                heads.__record AS id,
                 ${sql.raw(finalFields)},
-                type,
-                created_ts,
-                timestamp AS updated_ts
-            FROM w
-            WHERE rn = 1
+                heads.__created_ts,
+                heads.__updated_ts
+            FROM heads LEFT JOIN latest ON latest.__record = heads.__record
+            GROUP BY heads.__record
         )
         SELECT ${sql.raw(selectCols)}
         FROM final
-        WHERE type <> ${removedEventType}
+        WHERE TRUE${sql.raw(buildRequiredFilter(fields))}
     `;
 }
 
@@ -284,6 +303,16 @@ export function buildSingleEntityProjectionSQL(
     return buildProjectionSQL(config, context, options, entityId);
 }
 
+/** Projection SQL for a set of records of one type, e.g. the records one history action touched. */
+export function buildEntitySetProjectionSQL(
+    config: EntityProjectionConfig,
+    entityIds: readonly string[],
+    context: Pick<ActiveContext, 'tenantId' | 'logId'>,
+    options: ProjectionBuildOptions = {},
+): RawBuilder<unknown> {
+    return buildProjectionSQL(config, context, options, entityIds);
+}
+
 /**
  * Generates a projection SQL query for all entities of a type
  * Used during full rebuild
@@ -294,6 +323,41 @@ export function buildBulkProjectionSQL(
     options: ProjectionBuildOptions = {},
 ): RawBuilder<unknown> {
     return buildProjectionSQL(config, context, options);
+}
+
+/**
+ * Fills a table from a snapshot's finished records in one read, without ranking events. Covers the records nothing else
+ * names (`onlyFinished`); `buildBulkProjectionSQL` with `exceptFinishedRecords` adds the others.
+ */
+export function buildRecordProjectionSQL(
+    config: EntityProjectionConfig,
+    context: Pick<ActiveContext, 'tenantId' | 'logId'>,
+): RawBuilder<unknown> {
+    const { insertCols, selectCols } = buildColumnLists(config.fields);
+    const fields = buildFinalFields(config.fields, f => `json_extract(finished.payload, '$."${f.payloadKey.replace(/'/g, "''")}"')`, 'finished.__created_ts');
+    const live = config.eventTypes.filter(type => type !== config.removedEventType).map(type => sql`${type}`);
+    return sql`
+        INSERT INTO ${sql.raw(quoteIdentifier(config.tableName))} (${sql.raw(insertCols)})
+        WITH finished AS (
+            SELECT record.payload, record.timestamp AS __updated_ts, COALESCE(created.timestamp, record.timestamp) AS __created_ts
+            FROM main.checkpoint_events record
+            LEFT JOIN main.checkpoint_events created ON created.tenant_id = record.tenant_id AND created.log_id = record.log_id
+                AND created.id = ${CREATED_ROW_PREFIX} || record.entity_id
+            WHERE record.tenant_id = ${context.tenantId} AND record.log_id = ${context.logId}
+              AND record.type IN (${sql.join(live, sql`, `)})
+              AND record.id = ${RECORD_ROW_PREFIX} || record.entity_id
+              AND ${onlyFinished('record', config, context)}
+        ),
+        final AS (
+            SELECT ${context.tenantId} AS tenant_id, ${context.logId} AS log_id, json_extract(finished.payload, '$.id') AS id,
+                ${sql.raw(fields)},
+                finished.__created_ts, finished.__updated_ts
+            FROM finished
+        )
+        SELECT ${sql.raw(selectCols)}
+        FROM final
+        WHERE TRUE${sql.raw(buildRequiredFilter(config.fields))}
+    `;
 }
 
 /** Reproject a bounded affected set without touching other records of the type. */
@@ -328,7 +392,7 @@ export function createEntityProjector(config: EntityProjectionConfig) {
         // Otherwise, construct it from the config and payload ID.
         // This ensures consistency between what's in raw_events and what we query for.
         const fullEntityId = entityIdOverride || `${config.entityName}:${id}`;
-        const scope = context ?? await requireActiveContext();
+        const scope = context ?? await (await import('../db/index.js')).requireActiveContext();
 
         // Delete existing entry for this scope + entity id
         await tx.deleteFrom(config.tableName as keyof Database)
@@ -364,7 +428,6 @@ export function createProjectionConfigFromDefinition(def: EntityDefinition): Ent
     return {
         entityName: def.name,
         tableName: def.table,
-        entityIdAlias: `${def.name}_id`,
         eventTypes: eventTypes,
         removedEventType: eventTypes[2], // REMOVED event
         fields: def.fields.map((field: EntityFieldDefinition) => ({
@@ -372,6 +435,7 @@ export function createProjectionConfigFromDefinition(def: EntityDefinition): Ent
             payloadKey: getPayloadKey(field),
             cast: field.type === 'number' ? 'REAL' : undefined,
             default: field.default,
+            required: field.required,
         })),
     };
 }

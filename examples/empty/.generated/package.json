@@ -9,6 +9,7 @@
     "./standard-commands": "./src/standard-commands.generated.ts",
     "./standard-db": "./src/standard-db.generated.ts",
     "./module-repositories": "./src/module-repositories.generated.ts",
+    "./module-mcp": "./src/module-mcp.generated.ts",
     "./modules": "./src/modules.generated.ts",
     "./module-icons": "./src/module-icons.generated.ts",
     "./event-schemas": "./src/event-schemas.generated.ts"

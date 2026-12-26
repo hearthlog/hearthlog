@@ -3,7 +3,7 @@ const SELECTED = 'a[data-nav-link][aria-current="page"]';
 /** Smoothing constant: the pill covers 95% of the distance in about 240 ms, the same as `--stor-tab-motion` (`--stor-dur-3`). */
 const TIME_CONSTANT_MS = 80;
 
-/** Keep following the row after a change, so the pill tracks sub-lists that are still opening or closing. */
+/** Keep following the row after a change, so the pill tracks sidebar width transitions. */
 const FOLLOW_MS = 320;
 
 interface Box {
@@ -30,13 +30,8 @@ function boxIn(el: HTMLElement, nav: HTMLElement): Box {
  * Sliding selection pill for the sidebar navigation, the vertical sibling of
  * `tabIndicator`.
  *
- * Measures the selected top-level link (`a[data-nav-link]` with
- * `aria-current`), or the `[data-nav-section]` card around it in the expanded
- * sidebar, and glides a raised pill to it. The pill keeps following the row
- * while a sub-list opens or closes, so it lands on the row's resting position
- * and size rather than where the row was when the page changed. The selected
- * section keeps its own background until the pill is placed, and reduced
- * motion snaps.
+ * Tracks the selected module as the rail expands or contracts.
+ * Reduced motion snaps directly to the new row.
  *
  * Usage: `{@attach navIndicator}` on the positioned `<nav>` that holds the links.
  */
@@ -69,8 +64,7 @@ export function navIndicator(nav: HTMLElement): () => void {
             nav.classList.remove('stor-nav-sliding');
             return;
         }
-        // The expanded sidebar raises the whole section, so the pill wraps its open sub-pages too.
-        const target = boxIn(selected.closest<HTMLElement>('[data-nav-section]') ?? selected, nav);
+        const target = boxIn(selected, nav);
         if (!shown || reducedMotion.matches) {
             shown = target;
         } else {

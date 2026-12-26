@@ -1,3 +1,7 @@
+import { commandStorageError } from '@hearthlog/ui/state/commands.js';
+
+export const VOLATILE_STORAGE_MESSAGE = 'Local storage is unavailable. Reopen this workspace with persistent storage to save changes.';
+
 export type LocalStorePhase = 'booting' | 'ready' | 'degraded' | 'failed';
 
 export interface LocalStoreStatus {
@@ -7,6 +11,8 @@ export interface LocalStoreStatus {
     schemaRebuilt: boolean;
     errorMessage: string | null;
     readyAt: Date | null;
+    /** Where SQLite opened the database (`opfs`, `opfs-wl`, `memory`, …); null until known. */
+    storageType: string | null;
 }
 
 export const localStoreStatus = $state<LocalStoreStatus>({
@@ -16,7 +22,13 @@ export const localStoreStatus = $state<LocalStoreStatus>({
     schemaRebuilt: false,
     errorMessage: null,
     readyAt: null,
+    storageType: null,
 });
+
+export function setLocalStoreStorage(storageType: string | null): void {
+    localStoreStatus.storageType = storageType;
+    commandStorageError.set(storageType === 'memory' && import.meta.env.VITE_E2E !== '1' ? VOLATILE_STORAGE_MESSAGE : null);
+}
 
 export function markLocalStoreBooting(): void {
     localStoreStatus.phase = 'booting';

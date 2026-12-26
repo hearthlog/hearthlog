@@ -208,6 +208,7 @@ export function localInvoiceExtractionPlugin(): Plugin {
  */
 export function localAiDecisionsPlugin(deterministic: boolean): Plugin {
     const route = /^\/api\/ai\/v1\/logs\/[0-9a-fA-F-]{36}\/decisions\/(category-pick|invoice-expense-type)$/;
+    const taskOrStatusRoute = /^\/api\/ai\/v1\/logs\/[0-9a-fA-F-]{36}\/(status|tasks\/[a-z0-9-]+)$/;
     const categories: Array<[RegExp, string]> = [
         [/albert|billa|tesco|grocer/i, 'food'],
         [/shell|fuel|taxi/i, 'transport'],
@@ -224,6 +225,22 @@ export function localAiDecisionsPlugin(deterministic: boolean): Plugin {
             server.middlewares.use(async (request, response, next) => {
                 if (!request.url) return next();
                 const url = new URL(request.url, 'http://local.invalid');
+                const taskMatch = taskOrStatusRoute.exec(url.pathname);
+                if (taskMatch) {
+                    response.setHeader('Cache-Control', 'no-store');
+                    response.setHeader('X-Content-Type-Options', 'nosniff');
+                    response.setHeader('Content-Type', 'application/json; charset=utf-8');
+                    if (taskMatch[1] === 'status') {
+                        response.end(JSON.stringify({ decisions: deterministic, gemini: false, enabled: [] }));
+                        return;
+                    }
+                    response.statusCode = 503;
+                    response.end(JSON.stringify({
+                        code: 'ai_unconfigured',
+                        error: 'Gemini AI tasks run in the deployed Worker; test them against a Worker preview or deployed site.',
+                    }));
+                    return;
+                }
                 const match = route.exec(url.pathname);
                 if (!match) return next();
                 response.setHeader('Cache-Control', 'no-store');

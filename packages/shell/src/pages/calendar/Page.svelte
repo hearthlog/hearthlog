@@ -46,7 +46,7 @@
     } from "@hearthlog/contracts/calendar/types";
     import { dayColumn, monthInView, WEEK_SPAN } from "@hearthlog/runtime/calendar/weeks.js";
     import { monthKeyOf, shiftDay, shiftMonthKey, shiftWeek, weekAxis, weekStartOf } from "@hearthlog/ui/utils/endless-axis.js";
-    import EndlessList, { type EndlessBlock, type EndlessPosition, type EndlessTarget, type EndlessView } from "@hearthlog/ui/components/endless/EndlessList.svelte";
+    import EndlessList, { type EndlessBehavior, type EndlessBlock, type EndlessPosition, type EndlessTarget, type EndlessView } from "@hearthlog/ui/components/endless/EndlessList.svelte";
     import { CalendarWeeks } from "@hearthlog/shell/components/calendar/calendar-weeks.svelte.js";
     import { calendarSourceIcon } from "@hearthlog/shell/components/calendar/source-icons.js";
     import CalendarFeedsDrawer from "@hearthlog/shell/components/calendar/CalendarFeedsDrawer.svelte";
@@ -96,16 +96,27 @@
     let displayedData = $state<typeof liveData | null>(null);
     // Show skeletons only for the first paint of this instance.
     let hasPaintedMonth = $state(false);
-    /** Counts applied loads; the weeks on screen read again when it changes. */
+    /** A complete load has been applied: sources, month counts and pinned events are real. */
+    let fullyApplied = $state(false);
+    /** Counts applied loads; the summary reads again when it changes. */
     let revision = $state(0);
+    /** The weeks on screen read again when it changes. */
+    let weeksRevision = $state(0);
     $effect(() => {
-        if (resource.loading) return;
+        if (resource.loading) {
+            // The grid needs only the month and the source filter, which the load publishes first.
+            if (!hasPaintedMonth && !resource.isRegionLoading("grid")) {
+                const grid = liveData;
+                untrack(() => paintGrid(grid));
+            }
+            return;
+        }
         const next = liveData;
         untrack(() => applyData(next));
     });
     const data = $derived(displayedData ?? liveData);
     const displayResource = $derived({
-        loading: hasPaintedMonth ? false : resource.loading,
+        loading: fullyApplied ? false : resource.loading,
         error: resource.error,
         measurement: resource.measurement,
     });
@@ -229,11 +240,26 @@
         return days[Number(day.slice(8, 10)) - 1];
     }
 
+    /** Weeks painted from this load's first region already read with its source filter. */
+    let paintedFromGrid = false;
+
+    function paintGrid(next: typeof liveData): void {
+        displayedData = next;
+        hasPaintedMonth = true;
+        paintedFromGrid = true;
+        if (!visibleMonth) visibleMonth = next.month.key;
+        if (!selectedDate) selectedDate = visibleMonth === monthKeyOf(next.today) ? next.today : `${visibleMonth}-01`;
+    }
+
     function applyData(next: typeof liveData): void {
         const previous = displayedData;
         displayedData = next;
         hasPaintedMonth = true;
+        fullyApplied = true;
         revision += 1;
+        // The same load's grid region already read the weeks; reading them again would only repeat it.
+        if (!paintedFromGrid) weeksRevision += 1;
+        paintedFromGrid = false;
         counts = { month: next.month.key, revision, value: next.monthCounts as CalendarSourceCounts };
         if (!previous) {
             // A month chosen while the page was loading wins over the address.
@@ -241,7 +267,7 @@
             if (!selectedDate) selectedDate = visibleMonth === monthKeyOf(next.today) ? next.today : `${visibleMonth}-01`;
         } else if (previous.month.key !== next.month.key && next.month.key !== visibleMonth) {
             // A real navigation to another month while the grid is open.
-            void tick().then(() => goToMonth(next.month.key));
+            void tick().then(() => goToMonth(next.month.key, "auto"));
         }
     }
 
@@ -316,17 +342,18 @@
     $effect(() => () => clearTimeout(addressTimer));
 
     /** Scrolls to a month and selects today there, or its first day. */
-    function goToMonth(month: string): void {
+    /** The month buttons, keys and picker race the grid there; an address change just opens there. */
+    function goToMonth(month: string, behavior: EndlessBehavior = "fast-forward"): void {
         followVisible(month);
         selectedDate = month === todayMonth ? data.today : `${month}-01`;
-        list?.scrollTo(monthTarget(month));
+        list?.scrollTo(monthTarget(month), behavior);
         void focusCalendar();
     }
 
     function goToToday(): void {
         followVisible(todayMonth);
         selectedDate = data.today;
-        list?.scrollTo(todayTarget);
+        list?.scrollTo(todayTarget, "fast-forward");
         void focusCalendar();
     }
 
@@ -766,7 +793,7 @@
                             {:else if href}
                                 <a
                                     href={href}
-                                    class="flex w-full items-center gap-3 rounded-xl border border-[var(--stor-border)] px-3 py-2.5 text-left"
+                                    class="flex w-full items-center gap-3 rounded-xl bg-[var(--stor-surface-muted)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--stor-surface-hover)]"
                                     aria-label={itemAriaLabel(item)}
                                 >
                             <Icon class="h-4 w-4 shrink-0 text-[var(--stor-muted-text)]" />
@@ -785,7 +812,7 @@
                             {#if href}
                                 <a
                                     href={href}
-                                    class="flex w-full items-center gap-3 rounded-xl border border-[var(--stor-border)] px-3 py-2.5 text-left"
+                                    class="flex w-full items-center gap-3 rounded-xl bg-[var(--stor-surface-muted)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--stor-surface-hover)]"
                                     aria-label={`${range.title}, ${label}`}
                                 >
                             <Icon class="h-4 w-4 shrink-0 text-[var(--stor-muted-text)]" />
@@ -888,7 +915,7 @@
                             {/each}
                         </ul>
                         {#if hiddenSourceCount > 0}
-                            <div class="mt-1 border-t border-[var(--stor-border)] pt-1">
+                            <div class="mt-2">
                                 <button
                                     type="button"
                                     class="flex min-h-11 w-full items-center rounded-xl px-2.5 text-left text-sm font-semibold text-[var(--stor-accent-text)] transition-colors hover:bg-[var(--stor-surface-muted)] sm:min-h-9"
@@ -899,7 +926,7 @@
                         {/if}
                         {#if compactHeader.current}
                             <CommandOnly>
-                                <div class="{showSourceMenu ? 'mt-1 border-t border-[var(--stor-border)] pt-1' : ''}">
+                                <div class="{showSourceMenu ? 'mt-2' : ''}">
                                     <Popover.Close
                                         class="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-sm text-[var(--stor-ink)] transition-colors hover:bg-[var(--stor-surface-muted)]"
                                         onclick={() => feedsOpen = true}
@@ -1031,7 +1058,7 @@
 {/snippet}
 
 <div class="stor-calendar-page stor-page w-full p-2.5 max-md:flex max-md:h-full max-md:flex-col sm:p-3 lg:h-full">
-    <PageHeader title="Calendar" class="max-md:sr-only">
+    <PageHeader title="Calendar" class="stor-calendar-header-row max-md:sr-only">
         {#snippet tabs()}
             <MonthNavigator year={currentYear} month={currentMonth + 1} currentYear={boundaryNow.getFullYear()} currentMonth={boundaryNow.getMonth() + 1} subtitle={`${workingDayCount} working days`} onNavigate={chooseMonth} slide={false} compact />
         {/snippet}
@@ -1073,16 +1100,16 @@
             onkeydown={handleCalendarKeydown}
             aria-label={`${monthLabel} calendar`}
             aria-describedby="calendar-keyboard-help"
-            class="stor-panel stor-calendar-panel min-w-0 p-2 outline-none lg:p-4"
+            class="stor-panel stor-calendar-panel min-w-0 p-2 outline-none lg:p-3"
             data-under-action={phone.current ? "" : undefined}
         >
         <!-- Phones: the month in view and the sources head the grid; the top bar names the page. -->
-        <div class="-mx-2 -mt-2 mb-1 flex h-12 shrink-0 items-center gap-1.5 border-b border-[color-mix(in_srgb,var(--stor-border)_62%,transparent)] pl-2 pr-1 md:hidden">
+        <div class="-mx-2 -mt-1 mb-1 flex h-10 shrink-0 items-center gap-1.5 pl-2 pr-1 md:hidden">
             <MonthNavigator year={currentYear} month={currentMonth + 1} currentYear={boundaryNow.getFullYear()} currentMonth={boundaryNow.getMonth() + 1} onNavigate={chooseMonth} slide={false} compact phoneArrows={false} class="min-w-0" />
             <div class="ml-auto">{@render sourcesMenu()}</div>
         </div>
         <div class="stor-calendar-grid" role="grid" aria-label={`${monthLabel} days`}>
-            <div class="stor-calendar-week stor-calendar-header" role="row">
+            <div class="stor-calendar-week stor-calendar-header stor-glass-strong" role="row">
                     {#each ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as dayName}
                     <div role="columnheader" class="px-0.5 py-2 text-center text-xs font-medium text-[var(--stor-muted-text)] sm:px-2.5 sm:text-xs">{dayName}</div>
                     {/each}
@@ -1096,7 +1123,8 @@
                             store={weeks}
                             opening={monthTarget(shownMonth)}
                             estimate={weekEstimate}
-                            revision={revision}
+                            inset={36}
+                            revision={weeksRevision}
                             home={todayTarget}
                             pick={pick}
                             item={weekRow}
@@ -1259,6 +1287,18 @@
         display: grid;
         grid-template-columns: repeat(7, minmax(0, 1fr));
         gap: 2px;
+    }
+    /* The weekday row floats over the weeks as glass; the list starts its weeks below it (`inset`). */
+    .stor-calendar-header.stor-calendar-week {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 4;
+        height: 36px;
+        align-items: center;
+        padding-bottom: 0;
+        border-radius: 12px;
     }
     .stor-calendar-week {
         position: relative;

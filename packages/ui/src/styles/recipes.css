@@ -1,16 +1,19 @@
 @layer components {
     .stor-page { display: flex; min-width: 0; flex-direction: column; gap: var(--stor-section-gap); }
-    .stor-panel, .stor-today-card { border: 1px solid var(--stor-hairline); border-radius: var(--stor-section-radius); background: var(--stor-surface); box-shadow: var(--stor-elevation-1); }
+    /* A card has no border: it lifts off the page by its shadow and the rim along its top edge. */
+    .stor-panel, .stor-today-card { border-radius: var(--stor-section-radius); background: var(--stor-surface); box-shadow: var(--stor-elevation-1); }
     /* A card that is a link or button lifts on hover; the shadow deepens and the card rises 2px. */
     a.stor-panel, button.stor-panel, .stor-panel[data-interactive], .stor-today-card { transition: transform var(--stor-dur-2) var(--stor-ease-out), box-shadow var(--stor-dur-2) var(--stor-ease-out); }
     a.stor-panel:hover, button.stor-panel:hover, .stor-panel[data-interactive]:hover, a.stor-today-card:hover { transform: translateY(-2px); box-shadow: var(--stor-elevation-1-hover); }
     .stor-panel { overflow: hidden; }
     .stor-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: var(--stor-panel-padding); background: transparent; }
     .stor-panel-body { padding: var(--stor-panel-padding); }
-    /* A section's title-3 header sits over a hairline when a padded body follows it. */
+    /* A section's title-3 header: space, not a rule, separates it from what follows. Over a padded body it keeps no
+       bottom padding, so the body's own padding is the gap. */
     .stor-panel-title { font-size: var(--stor-text-title-3); line-height: var(--stor-text-title-3-line); font-weight: 600; letter-spacing: -.006em; color: var(--stor-ink); }
-    .stor-panel-header-rule, .stor-panel-header:has(+ .stor-panel-body) { padding-block: 16px; border-bottom: 1px solid var(--stor-rule); }
-    .stor-panel-header-flush { padding: 0 0 12px; border-bottom: 1px solid var(--stor-rule); }
+    .stor-panel-header-rule { padding-block: 16px 8px; }
+    .stor-panel-header:has(+ .stor-panel-body) { padding-block: 16px 0; }
+    .stor-panel-header-flush { padding: 0 0 12px; }
     .stor-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     /* A figure: overline label, the value, an optional sparkline, and one support line (a delta may lead it). */
     .stor-metric { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -18,7 +21,7 @@
     .stor-metric-value { font-size: 22px; line-height: 28px; font-weight: 600; letter-spacing: -.025em; font-feature-settings: "tnum", "ss01"; color: var(--stor-ink); overflow-wrap: anywhere; }
     .stor-metric[data-size="lg"] .stor-metric-value { font-size: 32px; line-height: 36px; letter-spacing: -.03em; }
     .stor-metric-spark { color: var(--stor-accent); }
-    .stor-metric-support { font-size: var(--stor-text-small); line-height: var(--stor-text-small-line); font-family: var(--stor-font-sans); color: var(--stor-muted-text); }
+    .stor-metric-support { font-size: var(--stor-text-small); line-height: var(--stor-text-small-line); font-family: var(--stor-font-sans); color: var(--stor-muted-text); text-wrap: pretty; }
     .stor-metric-delta { margin-right: 6px; font-weight: 500; }
     /* A currency or unit after a large figure: smaller and quieter than the number. */
     .stor-unit { font-size: .55em; font-weight: 600; letter-spacing: 0; color: var(--stor-muted-text); }
@@ -26,48 +29,82 @@
     .stor-well { background: var(--stor-surface-well); box-shadow: var(--stor-well-shadow); }
     .stor-menu { background: var(--stor-surface-overlay); box-shadow: var(--stor-elevation-3); border-radius: 16px; }
     .stor-sheet { background: var(--stor-surface-sheet); box-shadow: var(--stor-elevation-4); }
-    /* Fields: a white (dark: sunken) fill with an inner shade inside the 3:1 outline. Focus keeps the fill with an action border
-       and a 3px soft halo, in place of the global outline (below, outside the layer). */
-    .stor-field-control { border: 1px solid var(--stor-field-border); border-radius: 12px; background: var(--stor-field-fill); box-shadow: var(--stor-field-inset); color: var(--stor-ink); font-weight: 400; letter-spacing: normal; outline: none; transition: background-color var(--stor-dur-1) ease, border-color var(--stor-dur-1) ease, box-shadow var(--stor-dur-1) ease; }
+    /* Fields: a well (dark: sunken) fill with an inner shade and a 3:1 underline, no outline. Focus lifts the fill to
+       the surface, draws the underline in the focus colour and adds a 3px soft halo, in place of the global outline
+       (below, outside the layer). */
+    .stor-field-control { border: 0; border-radius: 12px; background: var(--stor-field-fill); box-shadow: var(--stor-field-inset), inset 0 -1.5px 0 var(--stor-field-line); color: var(--stor-ink); font-weight: 400; letter-spacing: normal; outline: none; transition: background-color var(--stor-dur-1) ease, border-color var(--stor-dur-1) ease, box-shadow var(--stor-dur-1) ease; }
     .stor-field-control::placeholder { color: var(--stor-faint-text); }
-    .stor-field-control:is(:focus, :focus-within, [data-state="open"]) { background: var(--stor-field-fill); border-color: var(--stor-focus); box-shadow: var(--stor-field-inset), 0 0 0 3px var(--stor-accent-soft); }
+    .stor-field-control:is(:focus, :focus-within, [data-state="open"]) { background: var(--stor-surface); box-shadow: inset 0 -2px 0 var(--stor-focus), 0 0 0 3px var(--stor-accent-soft); }
     .stor-field-control:is(:disabled, [data-disabled]) { cursor: not-allowed; opacity: .6; }
     @media (min-width: 640px) { .stor-field-control { border-radius: 10px; } }
     /* Key caps: shortcut hints in buttons and menus. On a filled button the cap is a tint of the label colour. */
-    .stor-kbd { display: inline-flex; flex: none; align-items: center; height: 20px; padding: 0 6px; border-radius: 5px; background: var(--stor-surface-muted); box-shadow: 0 0 0 1px var(--stor-border); color: var(--stor-muted-text); font: 600 11px/1 var(--stor-font-sans); letter-spacing: 0; }
+    .stor-kbd { display: inline-flex; flex: none; align-items: center; height: 20px; padding: 0 6px; border-radius: 5px; background: var(--stor-surface-well); box-shadow: none; color: var(--stor-muted-text); font: 600 11px/1 var(--stor-font-sans); letter-spacing: 0; }
     [data-stor-button-variant="default"] .stor-kbd { background: color-mix(in srgb, currentColor 16%, transparent); box-shadow: none; color: inherit; }
     .stor-page-header { min-width: 0; padding-bottom: 4px; }
-    .stor-page-header h1, .stor-health-header h1 { font-size: 24px; line-height: 1.2; }
-    /* Section pages let the navigation name the place: the title is read by
-       assistive tech and shown as a compact label on mobile only. */
-    .stor-page-title { margin-bottom: 12px; }
-    .stor-page-label { margin-bottom: 8px; font-size: 18px; font-weight: 600; letter-spacing: -.01em; color: var(--stor-ink); }
+    /* A sticky page header (PageHeader `sticky`, from 768px): its row sticks 10px below the top of the page panel and,
+       once stuck, turns into a glass capsule that names the page. The row keeps the same box in both states, and the
+       title and context above and below it only fade, so nothing on the page moves. */
+    .stor-page-header-condensed { display: none; min-width: 0; align-items: baseline; gap: 10px; padding-left: 10px; }
+    .stor-page-header-condensed .stor-serif-title { font-size: 19px; line-height: 24px; color: var(--stor-ink); white-space: nowrap; }
+    @media (min-width: 768px) {
+        .stor-page-header[data-sticky] { position: sticky; top: calc(10px - var(--stor-header-lead, 0px)); z-index: var(--stor-layer-sticky); }
+        .stor-page-header[data-sticky] > .stor-page-header-row { margin: -6px -8px; padding: 6px 8px; border-radius: 26px; transition: background-color var(--stor-dur-2) ease, box-shadow var(--stor-dur-2) ease; }
+        .stor-page-header[data-stuck] > :not(.stor-page-header-row) { opacity: 0; pointer-events: none; transition: opacity var(--stor-dur-1) ease; }
+        .stor-page-header[data-stuck] .stor-page-header-condensed { display: inline-flex; }
+    }
+    .stor-page-header h1, .stor-health-header h1 { font-size: var(--stor-text-title-1); line-height: var(--stor-text-title-1-line); letter-spacing: -.015em; }
+    .stor-page-title { margin-bottom: 12px; text-wrap: balance; }
     /* Serif titles: page and overlay titles only. Controls, data, and body copy stay in Inter.
        Newsreader is self-hosted with font-display: optional, so first paint never waits for it. */
-    .stor-page-title, .stor-page-label, .stor-serif-title { font-family: var(--stor-font-serif); font-weight: 500; letter-spacing: -.012em; font-optical-sizing: auto; }
+    .stor-page-title, .stor-serif-title { font-family: var(--stor-font-serif); font-weight: 500; letter-spacing: -.012em; font-optical-sizing: auto; }
     /* The type scale's named styles that need more than a size: the serif titles and the uppercase overline. */
-    .stor-title-1, .stor-title-2 { font-family: var(--stor-font-serif); font-weight: 500; font-optical-sizing: auto; }
+    .stor-title-1, .stor-title-2 { font-family: var(--stor-font-serif); font-weight: 500; font-optical-sizing: auto; text-wrap: balance; }
     .stor-title-1 { font-size: var(--stor-text-title-1); line-height: var(--stor-text-title-1-line); letter-spacing: -.015em; }
     .stor-title-2 { font-size: var(--stor-text-title-2); line-height: var(--stor-text-title-2-line); letter-spacing: -.01em; }
     .stor-overline { font-size: var(--stor-text-overline); line-height: var(--stor-text-overline-line); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--stor-muted-text); }
     .stor-page-header-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
-    /* Tabs: one capsule track with a raised active pill. Page-level links use
-       .stor-primary-tabs; compact in-panel rows use .stor-section-tabs. */
+    /* The views line: ways to look at this page, then its tools. Always below the section tabs and actions. */
+    .stor-page-header-views { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+    /* In-panel switches use a recessed track. Section links sit directly on the page. */
     .stor-page-tabs, .stor-primary-tabs, .stor-section-tabs { position: relative; gap: 2px; border-radius: 9999px; background: var(--stor-surface-well); padding: 3px; box-shadow: var(--stor-well-inset); }
     .stor-page-tab { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; border-radius: 9999px; padding: 8px 14px; color: var(--stor-muted-text); font-size: 13px; font-weight: 600; white-space: nowrap; transition: color var(--stor-dur-2) ease, background-color var(--stor-dur-2) ease, box-shadow var(--stor-dur-2) ease; }
     .stor-page-tab:hover { color: var(--stor-ink); }
     .stor-page-tab:focus-visible { outline: 2px solid var(--stor-focus); outline-offset: 2px; }
     .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"], [aria-current="true"]) { color: var(--stor-ink); }
     /* The measured pill replaces the selected tab's own background so it can slide. */
-    .stor-tabs-sliding .stor-page-tab { position: relative; z-index: 1; }
-    .stor-tabs-sliding .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"], [aria-current="true"]) { background: transparent; box-shadow: none; }
-    .stor-tab-indicator { position: absolute; top: 3px; bottom: 3px; left: 0; width: var(--stor-tab-w, 0px); border-radius: 9999px; opacity: 0; pointer-events: none; transform: translateX(var(--stor-tab-x, 0px)); }
+    .stor-tabs-sliding .stor-page-tab,
+    .stor-tabs-sliding .stor-segmented-option { position: relative; z-index: 1; }
+    .stor-tab-indicator { position: absolute; top: var(--stor-tab-y, 3px); left: 0; width: var(--stor-tab-w, 0px); height: var(--stor-tab-h, calc(100% - 6px)); border-radius: var(--stor-tab-r, 9999px); opacity: 0; pointer-events: none; transform: translateX(var(--stor-tab-x, 0px)); }
     .stor-tabs-sliding .stor-tab-indicator { opacity: 1; }
-    .stor-tabs-ready .stor-tab-indicator { transition: transform var(--stor-tab-motion), width var(--stor-tab-motion), opacity var(--stor-dur-2) ease; }
-    .stor-primary-tabs { width: fit-content; max-width: 100%; }
-    .stor-primary-tabs .stor-page-tab { font-size: 14px; padding-inline: 16px; }
-    /* Five sections fit a phone's row without scrolling the last one out of sight. */
-    @media (max-width: 639px) { .stor-primary-tabs .stor-page-tab { padding-inline: 12px; } }
+    .stor-tabs-ready .stor-tab-indicator { transition: transform var(--stor-tab-motion), width var(--stor-tab-motion), height var(--stor-tab-motion), opacity var(--stor-dur-2) ease; }
+    .stor-primary-tabs {
+        width: fit-content;
+        max-width: 100%;
+        gap: 1px;
+        padding: 2px;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+    }
+    .stor-primary-tabs .stor-page-tab {
+        min-height: 32px;
+        padding: 4px 10px;
+        border-radius: 9px;
+        font-size: 13.5px;
+        font-weight: 500;
+    }
+    .stor-primary-tabs .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"], [aria-current="true"]) {
+        font-weight: 600;
+    }
+    .stor-primary-tabs .stor-page-tab:focus-visible { outline-offset: -2px; }
+    @media (hover: hover) {
+        .stor-primary-tabs .stor-page-tab:where(:hover):not(:is([aria-current], [aria-selected="true"], [data-state="active"])) {
+            background: color-mix(in srgb, var(--stor-ink) 5%, transparent);
+        }
+    }
+    @media (pointer: coarse), (max-width: 767px) {
+        .stor-primary-tabs .stor-page-tab { min-height: 44px; }
+    }
     .stor-section-tabs { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .stor-section-tabs .stor-page-tab { min-width: 0; padding: 8px 12px; }
     /* A count beside a tab's name is a quiet figure, not a chip. */
@@ -77,26 +114,79 @@
         .stor-page-tab { min-height: 30px; padding-block: 5px; }
         .stor-section-tabs { width: fit-content; grid-template-columns: repeat(2, minmax(140px, 1fr)); }
     }
-    .stor-segmented-control { gap: 2px; border-radius: 9999px; background: var(--stor-surface-well); padding: 3px; box-shadow: var(--stor-well-inset); }
+    .stor-segmented-control { position: relative; gap: 2px; border-radius: 9999px; background: var(--stor-surface-well); padding: 3px; box-shadow: var(--stor-well-inset); }
     .stor-segmented-option { min-height: 36px; border-radius: 9999px; padding-inline: 12px; color: var(--stor-muted-text); font-size: 13px; font-weight: 600; transition: color var(--stor-dur-2) ease, background-color var(--stor-dur-2) ease, box-shadow var(--stor-dur-2) ease; }
     .stor-segmented-option:hover { color: var(--stor-ink); }
-    .stor-segmented-option[aria-pressed="true"], .stor-segmented-option[data-state="active"] { color: var(--stor-ink); }
+    .stor-segmented-option:is([aria-pressed="true"], [data-state="active"], [data-checked="true"]) { color: var(--stor-ink); }
     @media (min-width: 640px) { .stor-segmented-option { min-height: 30px; } }
-    /* The selected pill: page tabs, segmented options and the sliding tab indicator. Navigation's pill, which in
-       the expanded sidebar is the card around the current section, sits a step above it. */
+    /* The indicator takes over the selected surface after measurement. */
     .stor-tab-indicator,
     .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"], [aria-current="true"]),
-    .stor-segmented-option:is([aria-pressed="true"], [data-state="active"]) { background: var(--stor-surface-raised); box-shadow: var(--stor-elevation-2); }
+    .stor-segmented-option:is([aria-pressed="true"], [data-state="active"], [data-checked="true"]) { background: var(--stor-surface-raised); box-shadow: var(--stor-elevation-2); }
     /* Toasts: the inverse ink pill (ink fill, canvas text), the same face as the last-change bar. */
-    .stor-toast { display: flex; width: 100%; align-items: flex-start; gap: 10px; min-height: 44px; box-sizing: border-box; padding: 6px 6px 6px 16px; border-radius: 22px; background: var(--stor-tooltip); box-shadow: 0 12px 32px -8px rgba(0, 0, 0, .3); font-size: 13px; font-weight: 500; line-height: 20px; color: var(--stor-tooltip-text); }
+    .stor-toast { display: flex; width: 100%; align-items: flex-start; gap: 10px; min-height: 44px; box-sizing: border-box; padding: 6px 6px 6px 16px; border-radius: 22px; background: var(--stor-tooltip); box-shadow: 0 12px 32px -8px rgba(0, 0, 0, .3); font-size: 13px; font-weight: 500; line-height: 20px; color: var(--stor-tooltip-text); transition: transform var(--stor-dur-3) var(--stor-ease-out), opacity var(--stor-dur-2) var(--stor-ease-out); }
     .stor-toast > svg:first-child { margin-top: 8px; }
     .stor-toast-action { flex: none; align-self: center; min-height: 32px; padding: 0 12px; border-radius: 999px; font-weight: 600; color: var(--stor-action-inverse); }
     .stor-toast-close { flex: none; align-self: center; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 999px; color: inherit; opacity: .72; }
     .stor-toast-action:hover, .stor-toast-close:hover { background: color-mix(in srgb, var(--stor-tooltip-text) 12%, transparent); opacity: 1; }
     .stor-toast :is(button):focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--stor-action-inverse); }
     .stor-nav-selected, .stor-nav-indicator { background: var(--stor-surface-raised); box-shadow: var(--stor-nav-card-shadow); }
+    /* Selection dock (SelectionDock.svelte): a glass tray over the bottom of a list while rows are selected. Below
+       1024px it floats above the tab bar and the page action; from 1024px it sticks to the bottom of the list. */
+    .stor-dock-place { z-index: 30; pointer-events: none; }
+    .stor-dock { display: flex; max-width: 100%; flex-direction: column; gap: 14px; padding: 16px; border-radius: 26px; pointer-events: auto; }
+    .stor-dock-what { display: flex; align-items: center; gap: 4px; }
+    .stor-dock-count { display: grid; place-items: center; min-width: 40px; height: 40px; padding: 0 10px; border-radius: 999px; font-size: 16px; font-weight: 700; letter-spacing: -.01em; font-variant-numeric: tabular-nums; color: var(--stor-ink); }
+    .stor-dock-count-all { background: var(--stor-action); color: var(--stor-action-text); box-shadow: var(--stor-action-shadow); }
+    .stor-dock-label, .stor-dock-ask { display: flex; flex-direction: column; padding: 0 10px 0 8px; font-size: 13px; line-height: 18px; white-space: nowrap; }
+    .stor-dock-label > strong, .stor-dock-ask > strong { font-weight: 600; color: var(--stor-ink); }
+    .stor-dock-label > span, .stor-dock-ask > span { font-size: 12px; line-height: 16px; color: var(--stor-muted-text); }
+    .stor-dock-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; }
+    .stor-dock-figure { display: flex; min-width: 0; flex-direction: column; white-space: nowrap; }
+    .stor-dock-figure > span { font-size: 10.5px; line-height: 14px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--stor-muted-text); }
+    .stor-dock-figure > strong { font-size: 18px; line-height: 22px; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; color: var(--stor-ink); }
+    .stor-dock-figure > small { font-size: 12px; line-height: 16px; color: var(--stor-warning); }
+    .stor-dock-switch { display: inline-flex; align-self: flex-start; gap: 2px; padding: 3px; border-radius: 999px; background: color-mix(in srgb, var(--stor-ink) 6%, transparent); }
+    .stor-dock-switch > button { height: 30px; padding: 0 11px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--stor-muted-text); }
+    .stor-dock-switch > button[aria-pressed="true"] { background: var(--stor-droplet); box-shadow: var(--stor-droplet-edge); color: var(--stor-ink); }
+    .stor-dock-note { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px; background: var(--stor-warning-soft); color: var(--stor-warning); font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .stor-dock-spacer { display: none; }
+    .stor-dock-actions { display: flex; align-items: center; gap: 6px; }
+    .stor-dock-action { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 48px; padding: 0 16px; border-radius: 999px; font-size: 15px; font-weight: 600; white-space: nowrap; color: var(--stor-ink); transition: background-color var(--stor-dur-1) ease, box-shadow var(--stor-dur-1) ease; }
+    .stor-dock-action:hover:not(:disabled) { background: color-mix(in srgb, var(--stor-ink) 7%, transparent); }
+    .stor-dock-action:focus-visible { outline: 2px solid var(--stor-focus); outline-offset: 2px; }
+    .stor-dock-action:disabled { cursor: default; color: var(--stor-faint-text); }
+    .stor-dock-action > svg { width: 16px; height: 16px; flex: none; }
+    .stor-dock-action-primary { flex: 1; background: var(--stor-action); color: var(--stor-action-text); box-shadow: var(--stor-action-shadow); }
+    .stor-dock-action-primary:hover:not(:disabled) { background: var(--stor-action-hover); }
+    .stor-dock-action-primary:disabled { background: color-mix(in srgb, var(--stor-ink) 6%, transparent); box-shadow: none; }
+    .stor-dock-action-danger { color: var(--stor-negative); }
+    .stor-dock-action-confirm { flex: 1; background: var(--stor-negative); color: var(--stor-negative-text); }
+    .stor-dock-action-confirm:hover:not(:disabled) { background: color-mix(in srgb, var(--stor-negative) 88%, var(--stor-ink)); }
+    .stor-dock-ask ~ .stor-dock-actions > .stor-dock-action { flex: 1; }
+    .stor-dock-clear { padding: 0 12px; color: var(--stor-muted-text); }
+    .stor-dock-clear > .stor-kbd { display: none; }
+    @media (max-width: 1023px) {
+        .stor-dock-place { position: fixed; left: 8px; right: 8px; bottom: calc(var(--stor-mobile-bottom-inset) + var(--stor-mobile-nav-height) + 2 * var(--stor-mobile-stack-gap) + var(--stor-mobile-action-height)); }
+    }
+    @media (min-width: 1024px) {
+        .stor-dock-place { position: sticky; bottom: 20px; display: flex; justify-content: center; padding: 8px 20px 20px; }
+        .stor-dock { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px 6px; padding: 6px; border-radius: 24px; }
+        .stor-dock-count { height: 44px; min-width: 44px; font-size: 17px; }
+        .stor-dock-switch { align-self: auto; }
+        .stor-dock-summary { display: flex; gap: 6px; padding-inline: 6px; }
+        .stor-dock-figure { padding-inline: 6px; }
+        .stor-dock-figure > strong { font-size: 16px; }
+        .stor-dock-spacer { display: block; flex: 1; min-width: 16px; }
+        .stor-dock-actions { gap: 4px; }
+        .stor-dock-action { height: 40px; padding: 0 14px; font-size: 13px; }
+        .stor-dock-action-primary, .stor-dock-action-confirm, .stor-dock-ask ~ .stor-dock-actions > .stor-dock-action { flex: none; }
+        .stor-dock-clear { padding: 0 10px; }
+        .stor-dock-clear > .stor-kbd { display: inline-flex; }
+    }
     .stor-nav-sliding .stor-nav-selected,
-    .stor-tabs-sliding .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"], [aria-current="true"]) { background: transparent; box-shadow: none; }
+    .stor-tabs-sliding .stor-page-tab:is([data-state="active"], [aria-selected="true"], [aria-current="page"], [aria-current="true"]),
+    .stor-tabs-sliding .stor-segmented-option:is([aria-pressed="true"], [data-state="active"], [data-checked="true"]) { background: transparent; box-shadow: none; }
 }
 
 .stor-drawer {
@@ -106,25 +196,100 @@
         opacity var(--stor-drawer-enter-fade);
 }
 
+.stor-backdrop,
 .stor-drawer-overlay {
+    background: var(--stor-overlay);
     transition: opacity var(--stor-overlay-enter-fade);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .stor-backdrop {
+        -webkit-backdrop-filter: blur(2px);
+        backdrop-filter: blur(2px);
+    }
+}
+
+.stor-dialog {
+    transition:
+        transform var(--stor-dur-3) var(--stor-ease-out),
+        opacity var(--stor-dur-2) var(--stor-ease-out);
+}
+
+.stor-bottom-sheet {
+    transition:
+        transform var(--stor-dur-3) var(--stor-ease-out),
+        opacity var(--stor-dur-2) var(--stor-ease-out);
+}
+
+.stor-menu {
+    transition:
+        transform var(--stor-dur-2) var(--stor-ease-out),
+        opacity var(--stor-dur-2) var(--stor-ease-out);
+}
+
+.stor-tooltip-content {
+    transition:
+        transform var(--stor-dur-1) var(--stor-ease-out),
+        opacity var(--stor-dur-1) var(--stor-ease-out);
 }
 
 @media (max-width: 639px) {
     .stor-drawer-footer > div > button[data-stor-button-variant="default"]:last-child { flex: 1; }
 }
 
-/* First paint of a mounted drawer slides it in from just off the edge. */
+/* First paint of mounted overlays and feedback pills enters smoothly; exits settle on Bits UI's data-ending-style. */
 
 @starting-style {
     .stor-drawer {
         opacity: 0;
         transform: translateX(var(--stor-drawer-shift));
     }
+    .stor-backdrop,
     .stor-drawer-overlay {
         opacity: 0;
     }
+    .stor-dialog {
+        opacity: 0;
+        transform: translateY(1.5rem);
+    }
+    .stor-bottom-sheet {
+        opacity: 0;
+        transform: translateY(1.5rem);
+    }
+    .stor-menu {
+        opacity: 0;
+        transform: translateY(-3px) scale(0.98);
+    }
+    .stor-menu[data-side="top"] { transform: translateY(3px) scale(0.98); }
+    .stor-menu[data-side="right"] { transform: translateX(-3px) scale(0.98); }
+    .stor-menu[data-side="left"] { transform: translateX(3px) scale(0.98); }
+    .stor-tooltip-content {
+        opacity: 0;
+        transform: scale(0.96);
+    }
+    .stor-tooltip-content[data-side="top"] { transform: translateY(2px) scale(0.96); }
+    .stor-tooltip-content[data-side="bottom"] { transform: translateY(-2px) scale(0.96); }
+    .stor-tooltip-content[data-side="right"] { transform: translateX(-2px) scale(0.96); }
+    .stor-tooltip-content[data-side="left"] { transform: translateX(2px) scale(0.96); }
+    .stor-toast {
+        opacity: 0;
+        transform: translateY(8px);
+    }
 }
+
+.stor-drawer[data-starting-style] { opacity: 0; transform: translateX(var(--stor-drawer-shift)); }
+.stor-backdrop[data-starting-style], .stor-drawer-overlay[data-starting-style] { opacity: 0; }
+.stor-dialog[data-starting-style] { opacity: 0; transform: translateY(1.5rem); }
+.stor-bottom-sheet[data-starting-style] { opacity: 0; transform: translateY(1.5rem); }
+.stor-menu[data-starting-style] { opacity: 0; transform: translateY(-3px) scale(0.98); }
+.stor-menu[data-starting-style][data-side="top"] { transform: translateY(3px) scale(0.98); }
+.stor-menu[data-starting-style][data-side="right"] { transform: translateX(-3px) scale(0.98); }
+.stor-menu[data-starting-style][data-side="left"] { transform: translateX(3px) scale(0.98); }
+.stor-tooltip-content[data-starting-style] { opacity: 0; transform: scale(0.96); }
+.stor-tooltip-content[data-starting-style][data-side="top"] { transform: translateY(2px) scale(0.96); }
+.stor-tooltip-content[data-starting-style][data-side="bottom"] { transform: translateY(-2px) scale(0.96); }
+.stor-tooltip-content[data-starting-style][data-side="right"] { transform: translateX(-2px) scale(0.96); }
+.stor-tooltip-content[data-starting-style][data-side="left"] { transform: translateX(2px) scale(0.96); }
 
 .stor-drawer[data-ending-style] {
     opacity: 0;
@@ -134,9 +299,52 @@
         opacity var(--stor-drawer-exit-fade);
 }
 
+.stor-backdrop[data-ending-style],
 .stor-drawer-overlay[data-ending-style] {
     opacity: 0;
     transition: opacity var(--stor-overlay-exit-fade);
+}
+
+.stor-dialog[data-ending-style],
+.stor-bottom-sheet[data-ending-style] {
+    opacity: 0;
+    transform: translateY(1.5rem);
+    transition:
+        transform var(--stor-dur-2) var(--stor-ease-in),
+        opacity var(--stor-dur-2) var(--stor-ease-in);
+}
+
+.stor-menu[data-ending-style] {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+    transition:
+        transform var(--stor-dur-1) var(--stor-ease-in),
+        opacity var(--stor-dur-1) var(--stor-ease-in);
+}
+.stor-menu[data-ending-style][data-side="top"] { transform: translateY(3px) scale(0.98); }
+.stor-menu[data-ending-style][data-side="right"] { transform: translateX(-3px) scale(0.98); }
+.stor-menu[data-ending-style][data-side="left"] { transform: translateX(3px) scale(0.98); }
+
+.stor-tooltip-content[data-ending-style] {
+    opacity: 0;
+    transform: scale(0.96);
+    transition:
+        transform var(--stor-dur-1) var(--stor-ease-in),
+        opacity var(--stor-dur-1) var(--stor-ease-in);
+}
+
+@media (min-width: 640px) {
+    @starting-style {
+        .stor-dialog {
+            opacity: 0;
+            transform: translateY(6px) scale(0.97);
+        }
+    }
+    .stor-dialog[data-starting-style],
+    .stor-dialog[data-ending-style] {
+        opacity: 0;
+        transform: translateY(6px) scale(0.97);
+    }
 }
 
 .stor-drawer-grabber { display: none; }
@@ -149,8 +357,9 @@
         top: auto; bottom: var(--stor-keyboard, 0px); height: auto;
         max-height: calc(100dvh - var(--stor-keyboard, 0px) - env(safe-area-inset-top) - 2.5rem);
         padding-top: 0; border-radius: 24px 24px 0 0;
-        transition: transform var(--stor-drawer-enter-motion), opacity var(--stor-drawer-enter-fade), bottom 120ms ease-out;
+        transition: transform var(--stor-drawer-enter-motion), opacity var(--stor-drawer-enter-fade), bottom var(--stor-dur-1) ease-out;
     }
+    .stor-drawer[data-starting-style],
     .stor-drawer[data-ending-style] { transform: translateY(2rem); }
     .stor-drawer-grabber { display: block; width: 38px; height: 5px; flex: none; margin: 8px auto 0; border-radius: 3px; background: var(--stor-border); }
     .stor-drawer-header { padding-top: 6px; padding-bottom: 8px; }
@@ -172,24 +381,16 @@
 }
 
 @media (max-width: 767px) {
-    .stor-page-label, .stor-sidebar-owned-tabs { display: none; }
+    .stor-sidebar-owned-tabs { display: none; }
 }
 
 @media (min-width: 1024px) {
-    /* Two-level sidebar: the expanded sidebar lists sub-pages and names the place, so page tab rows and labels step aside. */
-    html:not([data-sidebar-collapsed="true"]) .stor-sidebar-owned-tabs { display: none; }
-    html:not([data-sidebar-collapsed="true"]) .stor-page-label { display: none; }
-    .stor-page-header h1, .stor-health-header h1 { font-size: 28px; }
     .stor-metric-value { font-size: 26px; line-height: 32px; }
     .stor-metric[data-size="lg"] .stor-metric-value { font-size: var(--stor-text-display); line-height: var(--stor-text-display-line); }
     .stor-drawer { top: 16px; right: 16px; height: calc(100dvh - 32px); max-width: 28rem; border-radius: 24px; overflow: hidden; padding-top: 0; }
     .stor-drawer[data-size="lg"] { max-width: 36rem; }
     body:has([data-stor-drawer]) .stor-notifications { right: calc(28rem + 32px); max-width: calc(100vw - 28rem - 48px); }
     body:has([data-stor-drawer][data-size="lg"]) .stor-notifications { right: calc(36rem + 32px); max-width: calc(100vw - 36rem - 48px); }
-}
-
-@media (max-width: 639px) {
-    .stor-page-label { margin-bottom: 6px; }
 }
 
 .stor-refined .stor-segmented-option { min-height: 44px; }
@@ -206,12 +407,12 @@
 }
 
 /* Field states outside the layer, so they beat the global focus outline and a module's utility classes:
-   a field draws its own focus halo, and an invalid one (aria-invalid, or inside a Field with an error) turns
-   negative. */
+   a field draws its own focus halo, and an invalid one (aria-invalid, or inside a Field with an error) draws its
+   underline in the negative colour. */
 
 .stor-field-control:focus-visible { outline: none; }
-.stor-field-control:is([aria-invalid="true"], [data-stor-invalid]), [data-stor-invalid] .stor-field-control { border-color: var(--stor-negative); }
-.stor-field-control:is([aria-invalid="true"], [data-stor-invalid], [data-stor-invalid] *):is(:focus, :focus-within) { box-shadow: 0 0 0 3px var(--stor-negative-soft); }
+.stor-field-control:is([aria-invalid="true"], [data-stor-invalid]), [data-stor-invalid] .stor-field-control { box-shadow: var(--stor-field-inset), inset 0 -2px 0 var(--stor-negative); }
+.stor-field-control:is([aria-invalid="true"], [data-stor-invalid], [data-stor-invalid] *):is(:focus, :focus-within) { box-shadow: inset 0 -2px 0 var(--stor-negative), 0 0 0 3px var(--stor-negative-soft); }
 
 /* Overlay key hints: ⌘↵ on a sheet's primary action (set by its footer, see overlay-keys.ts) and Esc beside
    its close button. Keyboards only: touch screens never show them. */
@@ -244,3 +445,29 @@ html[data-time-direction="forward"]::view-transition-old(stor-main) { animation:
 html[data-time-direction="forward"]::view-transition-new(stor-main) { animation: stor-time-in-forward var(--stor-dur-3) var(--stor-ease-out) both; }
 html[data-time-direction="back"]::view-transition-old(stor-main) { animation: stor-time-out-back var(--stor-dur-2) var(--stor-ease-in) both; }
 html[data-time-direction="back"]::view-transition-new(stor-main) { animation: stor-time-in-back var(--stor-dur-3) var(--stor-ease-out) both; }
+
+
+/* Use the page gutter for headers above a module's own scrolling content. */
+.stor-page-header.stor-module-header {
+    padding: 4px 12px 6px;
+}
+
+/* The page already provides the outside inset. Keep a smaller gap below navigation
+   than between two content sections, without changing panel spacing. */
+@media (min-width: 768px) {
+    .stor-page > .stor-page-header:has(.stor-sidebar-owned-tabs) {
+        padding: 0 4px;
+        margin-bottom: calc(10px - var(--stor-section-gap));
+    }
+    .stor-page > .stor-page-header[data-sticky]:has(.stor-sidebar-owned-tabs) {
+        top: 12px;
+    }
+}
+.stor-summary .stor-metric-label { font-size: 13px; font-weight: 500; text-transform: none; letter-spacing: normal; }
+.stor-summary .stor-metric-value { font-variant-numeric: tabular-nums; }
+.stor-data-rows tr:not([aria-hidden]) > td { height: 60px; font-variant-numeric: tabular-nums; }
+.stor-data-rows tr[aria-selected="true"] { background: var(--stor-selected); }
+@media (pointer: fine) {
+    html[data-density="compact"] .stor-data-rows tr:not([aria-hidden]) > td { height: 44px; padding-block: 4px; }
+    html[data-density="compact"] .stor-panel { --stor-panel-padding: 16px; }
+}

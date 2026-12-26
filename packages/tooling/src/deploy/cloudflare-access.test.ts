@@ -144,3 +144,53 @@ test('a reusable policy session update stays at the account scope and drops resp
         session_duration: '168h',
     });
 });
+
+test('an application found only on the previous hostname is moved, keeping its audience', async () => {
+    const { planAccessApps, planIntegrationsApp } = await import('./cloudflare-access.js');
+    const site = {
+        id: 'solo', title: 'Solo', hostname: 'https://app.example.com', authorizedEmails: ['a@example.com'],
+        integrations: ['vicon'], previousHostnames: ['https://solo.example.workers.dev'],
+    };
+    const apps = [
+        { id: 'app-1', name: 'Solo', domain: 'solo.example.workers.dev', aud: 'aud-1' },
+        { id: 'app-2', name: 'Solo integrations', domain: 'solo.example.workers.dev/api/integrations/*', aud: 'aud-2' },
+    ];
+    const actions = planAccessApps([site], apps, new Map());
+    assert.deepEqual(actions.map((action) => action.kind), ['move-app', 'reconcile-policy', 'adopt-app']);
+    assert.deepEqual(actions[0], { kind: 'move-app', siteId: 'solo', appId: 'app-1', name: 'Solo', from: 'solo.example.workers.dev', to: 'app.example.com' });
+    const adopted = actions.find((action) => action.kind === 'adopt-app');
+    assert.equal(adopted?.kind === 'adopt-app' ? adopted.aud : undefined, 'aud-1');
+    assert.deepEqual(planIntegrationsApp(site, apps), {
+        kind: 'move-integrations-app', siteId: 'solo', appId: 'app-2', aud: 'aud-2', name: 'Solo integrations',
+        from: 'solo.example.workers.dev', to: 'app.example.com',
+    });
+    // An application already on the new hostname wins; nothing moves, and without one anywhere a new one is created.
+    const moved = [{ ...apps[0], domain: 'app.example.com' }, apps[1]];
+    assert.ok(!planAccessApps([site], moved, new Map()).some((action) => action.kind === 'move-app'));
+    assert.equal(planAccessApps([{ ...site, previousHostnames: [] }], apps, new Map())[0].kind, 'create-app');
+});
+
+test('moving an application rewrites only its host and references its policies by id', async () => {
+    const current = {
+        id: 'app-1', aud: 'aud-1', created_at: 'x', updated_at: 'y', name: 'Solo', type: 'self_hosted',
+        domain: 'solo.example.workers.dev/api/integrations/*', session_duration: '24h', service_auth_401_redirect: true,
+        self_hosted_domains: ['solo.example.workers.dev/api/integrations/*'],
+        destinations: [
+            { type: 'public', uri: 'solo.example.workers.dev/api/integrations/*' },
+            { type: 'public', uri: 'other.example.com' },
+        ],
+        policies: [{ id: 'policy-1', precedence: 1, name: 'Service integrations', decision: 'non_identity', include: [] }],
+    };
+    const { fetchRequest, calls } = recordingFetch((call) => ({
+        body: { success: true, result: call.method === 'GET' ? current : { ...(call.body as object), id: 'app-1', aud: 'aud-1' } },
+    }));
+    const moved = await client(fetchRequest).moveApp('app-1', 'solo.example.workers.dev', 'app.example.com');
+    assert.deepEqual(moved, { id: 'app-1', name: 'Solo', domain: 'app.example.com/api/integrations/*', aud: 'aud-1' });
+    assert.deepEqual(calls.map((call) => `${call.method} ${call.url}`), [`GET ${accessBase}/apps/app-1`, `PUT ${accessBase}/apps/app-1`]);
+    assert.deepEqual(calls[1].body, {
+        name: 'Solo', type: 'self_hosted', domain: 'app.example.com/api/integrations/*', session_duration: '24h',
+        service_auth_401_redirect: true, self_hosted_domains: ['app.example.com/api/integrations/*'],
+        destinations: [{ type: 'public', uri: 'app.example.com/api/integrations/*' }, { type: 'public', uri: 'other.example.com' }],
+        policies: [{ id: 'policy-1', precedence: 1 }],
+    });
+});

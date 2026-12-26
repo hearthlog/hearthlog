@@ -147,8 +147,8 @@
     </div>
 {/snippet}
 
-<section data-month-navigation class="grid w-full grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center gap-x-2 gap-y-1 {compact ? 'sm:grid-cols-[2.75rem_13rem_2.75rem_5rem] sm:justify-start' : 'sm:grid-cols-[minmax(0,1fr)_2.75rem_5rem_2.75rem]'} {phoneArrows ? '' : 'max-sm:flex max-sm:w-auto'} {className}" aria-label="Month navigation">
-    <div class="col-start-2 row-start-1 min-w-0 text-center {phoneArrows ? '' : 'max-sm:text-left'} {compact ? 'sm:col-start-2 sm:text-center' : 'sm:col-start-1 sm:text-left'}">
+<section data-month-navigation class="grid w-full grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center gap-x-2 gap-y-1 {compact ? 'sm:grid-cols-[2.75rem_auto_2.75rem_5rem] sm:justify-start' : 'sm:grid-cols-[minmax(0,1fr)_2.75rem_5rem_2.75rem]'} {phoneArrows ? '' : 'max-sm:flex max-sm:w-auto'} {className}" aria-label="Month navigation">
+    <div class="col-start-2 row-start-1 min-w-0 text-center {phoneArrows ? '' : 'max-sm:text-left'} {compact ? 'sm:col-start-2 sm:text-center' : 'sm:col-start-1 sm:text-left'} sm:flex sm:items-baseline sm:gap-2.5">
         <h2 class="stor-serif-title text-lg text-[var(--stor-ink)] sm:text-[22px]">
             <Popover.Root open={desktopOpen} onOpenChange={(open) => setOpen('desktop', open)}>
                 <Popover.Trigger
@@ -171,8 +171,8 @@
                     aria-expanded={mobileOpen}
                 ><span class="truncate">{monthLabel}</span><IconChevronDown class="h-4 w-4 shrink-0" /></Dialog.Trigger>
                 <Dialog.Portal>
-                    <Dialog.Overlay class="fixed inset-0 z-[var(--stor-layer-sheet)] bg-[var(--stor-overlay)] sm:hidden" />
-                    <Dialog.Content class="stor-sheet fixed inset-x-0 bottom-0 z-[var(--stor-layer-sheet-content)] max-h-[calc(100dvh-env(safe-area-inset-top))] overflow-y-auto rounded-t-3xl px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] outline-none sm:hidden">
+                    <Dialog.Overlay class="stor-backdrop fixed inset-0 z-[var(--stor-layer-sheet)] sm:hidden" />
+                    <Dialog.Content class="stor-sheet stor-bottom-sheet fixed inset-x-0 bottom-0 z-[var(--stor-layer-sheet-content)] max-h-[calc(100dvh-env(safe-area-inset-top))] overflow-y-auto rounded-t-3xl px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] outline-none sm:hidden">
                         <div class="mx-auto mb-4 h-1 w-10 rounded-full bg-[var(--stor-border)]" aria-hidden="true"></div>
                         <div class="mb-2 flex items-center justify-between">
                             <Dialog.Title level={3} class="text-xl font-semibold text-[var(--stor-ink)]">Choose month</Dialog.Title>
@@ -183,8 +183,8 @@
                 </Dialog.Portal>
             </Dialog.Root>
         </h2>
-        <!-- A phone keeps the row to the month alone; the page repeats the figure lower down. -->
-        {#if subtitle}<p class="mt-0.5 text-sm leading-5 text-[var(--stor-muted-text)] max-sm:hidden">{subtitle}</p>{/if}
+        <!-- The figure sits beside the month on one line; a phone keeps the row to the month alone and the page repeats the figure lower down. -->
+        {#if subtitle}<p class="whitespace-nowrap text-sm leading-5 text-[var(--stor-muted-text)] max-sm:hidden">{subtitle}</p>{/if}
     </div>
 
     {#if hrefForMonth}

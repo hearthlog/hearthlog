@@ -10,9 +10,11 @@ import {
 } from "./access-auth";
 import type { ServerModule } from '@hearthlog/contracts';
 import { handleAiDecisionsRequest } from "./ai-decisions";
+import { handleAiTasksRequest, isAiTaskOrStatusPath } from "./ai-tasks";
 import { fencedWrite, readFence } from './fence';
 import { handleForkPreparation } from './log-forks';
 import { handleIntegrationRequest, isIntegrationRequest } from './integrations';
+import { handleInboundEmail, runServerJobs } from './integrations/server';
 import { handleCalendarFeedManagementRequest } from './calendar-feeds';
 
 const LEDGER_PREFIX = "/api/ledger";
@@ -90,6 +92,9 @@ export function createGateway(modules: ReadonlyArray<ServerModule<Env>>) {
                 }
             }
             if (url.pathname === AI_PREFIX || url.pathname.startsWith(`${AI_PREFIX}/`)) {
+                if (isAiTaskOrStatusPath(url.pathname)) {
+                    return handleAiTasksRequest(request, env, modules);
+                }
                 return handleAiDecisionsRequest(request, env, modules);
             }
             if (
@@ -118,11 +123,23 @@ export function createGateway(modules: ReadonlyArray<ServerModule<Env>>) {
             }
             return serveAssetOrAppShell(request, env);
         },
-        /** Daily jobs of the site's modules (Gallery sweeps its public copies); see the `triggers` in `wrangler.jsonc`. */
-        async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+        /**
+         * The site's modules' jobs: daily (Gallery sweeps its public copies) and hourly (bank sync); see the
+         * `triggers` in `wrangler.jsonc` and `GATEWAY_CRONS`.
+         */
+        async scheduled(controller: ScheduledController, env: Env): Promise<void> {
             // A fenced workspace is being copied or has moved: jobs that write must not run against it.
             if (await readFence(env)) return;
-            for (const module of modules) await module.scheduled?.(env);
+            await runServerJobs(env, modules, controller.cron, controller.scheduledTime);
+        },
+        /** Mail Email Routing delivers (a catch-all on the site's mail subdomain), for the module that owns the recipient. */
+        async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
+            // While the workspace moves, writes pause; the sender gets a bounce and statements fill the gap later.
+            if (await readFence(env)) {
+                message.setReject("Temporarily unavailable");
+                return;
+            }
+            await handleInboundEmail(message, env, modules);
         },
     } satisfies ExportedHandler<Env>;
 }

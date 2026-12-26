@@ -1,4 +1,4 @@
-import { rebuildCheckpointVersions } from '../history/baseline.js';
+import { rebuildCheckpointVersions, writeEntityVersions } from '../engine/versions.js';
 /**
  * Entity Version Tracker
  * 
@@ -9,6 +9,8 @@ import { rebuildCheckpointVersions } from '../history/baseline.js';
 import type { Kysely } from 'kysely';
 import { requireActiveContext, type Database } from '../db/index.js';
 import type { StoredEvent } from './types.js';
+
+export { writeEntityVersions };
 
 /**
  * Tracks entity versions in the local SQLite database
@@ -95,30 +97,7 @@ export class EntityVersionTracker {
     const context = await requireActiveContext();
 
     try {
-      // Six columns x 100 events remain below the conservative 999-bind limit.
-      // SQLite resolves repeated entities and older notifications monotonically.
-      await this.db.transaction().execute(async (trx) => {
-        for (let offset = 0; offset < events.length; offset += 100) {
-          await trx
-            .insertInto('entity_versions')
-            .values(events.slice(offset, offset + 100).map(event => ({
-              tenant_id: context.tenantId,
-              log_id: context.logId,
-              entity_id: event.entityId,
-              current_version: event.entityVersion,
-              log_version: event.version,
-              updated_at: now
-            })))
-            .onConflict((oc) =>
-              oc.columns(['tenant_id', 'log_id', 'entity_id']).doUpdateSet(eb => ({
-                current_version: eb.fn('max', ['current_version', eb.ref('excluded.current_version')]),
-                log_version: eb.fn('max', ['log_version', eb.ref('excluded.log_version')]),
-                updated_at: now
-              }))
-            )
-            .execute();
-        }
-      });
+      await this.db.transaction().execute((trx) => writeEntityVersions(trx, context, events, now));
       
       console.log('[VersionTracker] Version updates completed successfully');
     } catch (error) {
