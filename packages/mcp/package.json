@@ -32,7 +32,7 @@
     "@hearthlog/runtime": "workspace:*",
     "@hearthlog/sdk": "workspace:*",
     "@hearthlog/tooling": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@sinclair/typebox": "0.34.52"
   },
   "peerDependencies": {
