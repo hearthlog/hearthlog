@@ -130,6 +130,7 @@
         onOpenShortcuts?: () => void;
     } = $props();
 
+    let recentOpen = $state(true);
     let isMoreOpen = $state(false);
     const logTreeOpen = $derived(historyRouteUrl().searchParams.has('logPanel'));
     let NavMoreDialog = $state<NavMoreDialogComponent | null>(null);
@@ -495,16 +496,12 @@
         : 'w-[var(--stor-sidebar-width)]'}"
     data-testid="desktop-sidebar"
 >
-    <div class="flex shrink-0 {collapsed ? 'flex-col items-center gap-2 px-2 pt-4' : 'h-[4.5rem] items-center gap-2 pl-3.5 pr-2.5'}" data-stor-drag>
+    <div class="flex shrink-0 {collapsed ? 'flex-col items-center gap-2 px-2 pt-4' : 'h-[68px] items-center gap-2 pl-3.5 pr-3'}" data-stor-drag>
         <!-- Reserved for the native window controls; empty and hidden outside the Mac app. -->
         <span class="stor-lights" data-stor-lights aria-hidden="true"></span>
         <!-- The Mac app names itself in the menu bar, so its sidebar drops the brand (app.css). -->
-        <a href={linkHref("/")} data-stor-brand class="flex min-w-0 items-center gap-3 rounded-xl font-semibold text-[var(--stor-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)]" title={tenant.title}>
-            {#if collapsed}
-                <span class="stor-brand-logo"><span class="stor-mark"></span></span>
-            {:else}
-                <span class="stor-brand-title truncate"><BrandWordmark title={tenant.title} /></span>
-            {/if}
+        <a href={linkHref("/")} data-stor-brand class="flex min-w-0 items-center gap-3 rounded-xl font-semibold text-[var(--stor-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)]" title={tenant.title} aria-label={collapsed ? undefined : tenant.title}>
+            <span class="stor-brand-logo stor-sidebar-logo"><span class="stor-mark"></span></span>
         </a>
         <Tooltip content={collapsed ? "Expand sidebar ([)" : "Collapse sidebar ([)"} side={collapsed ? "right" : "bottom"} delayDuration={250}>
             {#snippet trigger({ props })}
@@ -525,10 +522,10 @@
         </Tooltip>
     </div>
 
-    <nav class="relative min-h-0 flex-1 overflow-y-auto pb-3 pt-2 {collapsed ? 'px-2' : 'px-3'}" aria-label="Main navigation" {@attach navIndicator}>
+    <nav class="relative min-h-0 flex-1 overflow-y-auto pb-3 {collapsed ? 'px-2 pt-2' : 'flex flex-col px-3'}" aria-label="Main navigation" {@attach navIndicator}>
         {#each navGroups as group, groupIndex}
-            <section class={groupIndex > 0 ? (collapsed ? "mt-4" : "mt-3") : ""} aria-label={group.label || "Pages"}>
-                {#if group.label && !collapsed}<p class="stor-overline px-3 pb-1.5 pt-2">{group.label}</p>{/if}
+            {#if groupIndex > 0 && !collapsed}<div class="mx-[11px] my-[13px] shrink-0 border-t border-[var(--stor-border)]"></div>{/if}
+            <section class={collapsed ? (groupIndex > 0 ? "mt-4" : "") : "shrink-0"} aria-label={group.label || "Pages"}>
                 <div class="space-y-0.5">
                     {#each group.links as link}
                         {@render navLink(link)}
@@ -538,7 +535,8 @@
         {/each}
         {#if nsfwLinks.length}
             <!-- NSFW sections sit apart, behind one quiet toggle that starts hidden in every new window. -->
-            <section class={collapsed ? "mt-4" : "mt-3"} aria-label="NSFW">
+            {#if !collapsed}<div class="mx-[11px] my-[13px] shrink-0 border-t border-[var(--stor-border)]"></div>{/if}
+            <section class={collapsed ? "mt-4" : "shrink-0"} aria-label="NSFW">
                 {#if collapsed}
                     <Tooltip content={nsfwToggleLabel} side="right" delayDuration={150}>
                         {#snippet trigger({ props })}
@@ -548,9 +546,10 @@
                         {/snippet}
                     </Tooltip>
                 {:else}
-                    <button type="button" class="stor-nsfw-toggle w-full px-3" aria-expanded={nsfwVisible} title={nsfwToggleLabel} disabled={nsfwActive} onclick={() => nsfwToggle.toggle()}>
+                    <button type="button" class="stor-nsfw-toggle min-h-[34px] w-full gap-[11px] px-[11px] text-xs font-medium tracking-normal pointer-coarse:min-h-11" aria-expanded={nsfwVisible} title={nsfwToggleLabel} disabled={nsfwActive} onclick={() => nsfwToggle.toggle()}>
+                        {#if nsfwVisible}<IconEye class="size-[18px]" />{:else}<IconEyeOff class="size-[18px]" />{/if}
                         <span class="flex-1 text-left">NSFW</span>
-                        {#if nsfwVisible}<IconEye class="h-3.5 w-3.5" />{:else}<IconEyeOff class="h-3.5 w-3.5" />{/if}
+                        <IconChevronDown class="size-3.5 {nsfwVisible ? '' : '-rotate-90'}" />
                     </button>
                 {/if}
                 {#if nsfwVisible}
@@ -562,29 +561,31 @@
                 {/if}
             </section>
         {/if}
+        {#if !collapsed && recentShown.length > 0}
+            <!-- Keep recent places in the scroll area so they never crowd out navigation on short screens. -->
+            <section class="mt-auto shrink-0 pt-5 text-[var(--stor-muted-text)]" aria-label="Recent places">
+                <button type="button" class="flex min-h-[30px] w-full items-center justify-between rounded-lg px-[11px] text-xs font-semibold hover:bg-[var(--stor-nav-hover)] hover:text-[var(--stor-ink)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--stor-focus)] pointer-coarse:min-h-11" aria-expanded={recentOpen} onclick={() => recentOpen = !recentOpen}>
+                    Recent
+                    <IconChevronDown class="size-3.5 {recentOpen ? '' : '-rotate-90'}" />
+                </button>
+                {#if recentOpen}
+                    <ul>
+                        {#each recentShown as place (place.href)}
+                            {@const Icon = place.icon}
+                            <li>
+                                <a href={place.href} class="stor-recent-place min-h-8 px-3 text-[12.5px] font-medium hover:text-[var(--stor-ink)] pointer-coarse:min-h-11" aria-label={`${place.title}, ${place.sectionLabel}`} title={`${place.title} · ${place.sectionLabel}`}>
+                                    <Icon class="size-4 shrink-0" />
+                                    <span class="truncate">{place.title}</span>
+                                </a>
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+            </section>
+        {/if}
     </nav>
 
-    {#if !collapsed && recentShown.length > 0}
-        <!-- Where this device was lately in this log, outside the section in view. -->
-        <section class="shrink-0 px-3 pb-2" aria-label="Recently">
-            <p class="stor-overline px-3 pb-1.5 pt-1">Recently</p>
-            <ul class="flex flex-col gap-px">
-                {#each recentShown as place (place.href)}
-                    {@const Icon = place.icon}
-                    <li><a href={place.href} class="stor-recent-place" aria-label={`${place.title}, ${place.sectionLabel}`}>
-                        <Icon class="h-4 w-4 shrink-0 text-[var(--stor-muted-text)]" />
-                        <span class="flex min-w-0 flex-col leading-tight" aria-hidden="true">
-                            <span class="truncate text-[13px] font-medium text-[var(--stor-ink)]">{place.title}</span>
-                            <span class="truncate text-[11.5px] text-[var(--stor-muted-text)]">{place.sectionLabel}</span>
-                        </span>
-                    </a></li>
-                {/each}
-            </ul>
-        </section>
-    {/if}
-
-    <!-- Places sit above the line; the log, its sync state and the account sit below it. -->
-    <div class="shrink-0 {collapsed ? 'flex flex-col items-center gap-0.5 px-2 py-2.5' : 'space-y-0.5 px-2.5 py-2'}">
+    <div class="shrink-0 {collapsed ? 'flex flex-col items-center gap-0.5 px-2 py-2.5' : 'mx-3 flex items-center gap-1 border-t border-[var(--stor-border)] pt-2.5 pb-3'}">
         <LogStatusChip
             variant={collapsed ? "tile" : "foot"}
             {currentLogName}

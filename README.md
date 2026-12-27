@@ -10,6 +10,9 @@ such as finance, invoices, and photos are modules, published as their own packag
 
 ## What it does
 
+- **Desktop navigation.** Press `[` to switch between the compact rail and the expanded sidebar. The
+  expanded view shows live figures, a collapsible Recent list and a shared row for the log and account.
+
 - **Offline first.** The browser keeps cached event history and read models in SQLite
   (WebAssembly, in the browser's private file system). With persistent storage available, changes wait
   in a durable outbox until the network returns. If storage falls back to memory, the app allows browsing

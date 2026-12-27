@@ -158,10 +158,9 @@
             .stor-boot-skeleton i:nth-child(5){width:86%}.stor-boot-skeleton i:nth-child(6){width:72%}.stor-boot-skeleton i:nth-child(7){width:58%}
             @keyframes stor-boot-pulse{50%{opacity:.55}}
             @media(prefers-reduced-motion:reduce){.stor-boot-skeleton i{animation:none}}
-            .stor-boot-brandbar{height:72px;display:flex;gap:12px;align-items:center;padding:0 14px;box-sizing:border-box}
-            html[data-sidebar-collapsed="true"] .stor-boot-brandbar{justify-content:center;padding:0 8px}
-            .stor-boot-mark{display:none}
-            html[data-sidebar-collapsed="true"] .stor-boot-title{display:none}html[data-sidebar-collapsed="true"] .stor-boot-mark{display:flex}
+            .stor-boot-brandbar{height:68px;display:flex;align-items:center;padding:0 14px;box-sizing:border-box}
+            html[data-sidebar-collapsed="true"] .stor-boot-brandbar{height:72px;justify-content:center;padding:0 8px}
+            html:not([data-sidebar-collapsed="true"]) .stor-brand-logo.stor-sidebar-logo{font-size:26px}
             .stor-boot-mobile-head,.stor-boot-mobile-nav{display:none}
             .stor-boot-recovery{display:none;position:absolute;right:24px;bottom:24px;max-width:360px;border-radius:16px;background:var(--stor-surface-raised);padding:16px;box-shadow:0 12px 32px var(--stor-overlay)}
             .stor-boot-needs-attention .stor-boot-recovery{display:block}.stor-boot-recovery h1{font-size:16px}.stor-boot-recovery p{font-size:13px;line-height:1.5;color:var(--stor-muted-text)}.stor-boot-recovery button{border:0;border-radius:10px;background:var(--stor-action);color:var(--stor-action-text);padding:10px 14px;cursor:pointer}
@@ -180,7 +179,7 @@
     </head>
     <body data-sveltekit-preload-code="hover">
         <div id="stor-boot-shell" inert aria-hidden="true">
-            <aside class="stor-boot-sidebar"><div class="stor-boot-brandbar"><span class="stor-boot-title stor-brand-title">%%BRAND_WORDMARK%%</span><span class="stor-boot-mark stor-brand-logo"><span class="stor-mark"></span></span></div></aside>
+            <aside class="stor-boot-sidebar"><div class="stor-boot-brandbar"><span class="stor-brand-logo stor-sidebar-logo"><span class="stor-mark"></span></span></div></aside>
             <div class="stor-boot-page"><div class="stor-boot-skeleton"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
             <div class="stor-boot-mobile-head"><span class="stor-brand-logo"><span class="stor-mark"></span></span><span class="stor-brand-title stor-boot-mobile-title">%%BRAND_WORDMARK%%</span></div>
             <div class="stor-boot-mobile-nav"></div>

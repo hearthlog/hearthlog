@@ -26,7 +26,7 @@
     {...rest}
     type={undefined}
     data-nav-link
-    class="relative flex items-center rounded-[10px] text-[13.5px] transition-[color,background-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--stor-focus)] {collapsed ? 'mx-auto h-14 w-full flex-col justify-center gap-1' : 'h-10 gap-2.5 pl-3 pr-2'} {active
+    class="relative flex items-center rounded-[10px] text-[13.5px] transition-[color,background-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--stor-focus)] {collapsed ? 'mx-auto h-14 w-full flex-col justify-center gap-1' : 'h-[38px] gap-[11px] px-[11px] pointer-coarse:h-11'} {active
         ? 'stor-nav-selected font-semibold text-[var(--stor-ink)]'
         : 'font-medium text-[var(--stor-muted-text)] hover:bg-[var(--stor-nav-hover)] hover:text-[var(--stor-ink)]'}"
     aria-current={active ? 'page' : undefined}

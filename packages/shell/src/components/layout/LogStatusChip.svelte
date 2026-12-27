@@ -70,7 +70,7 @@
         {...tip}
         type="button"
         class="stor-log-chip group flex items-center text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] disabled:cursor-wait disabled:opacity-60 {variant === 'foot'
-            ? 'w-full gap-2.5 rounded-xl p-1.5'
+            ? 'min-h-11 min-w-0 flex-1 gap-2 rounded-xl px-1.5 py-1'
             : variant === 'row'
               ? 'w-full gap-2.5 rounded-2xl py-2 pl-2 pr-2.5'
               : variant === 'tile'
@@ -108,15 +108,19 @@
             <span class="hidden shrink-0 font-medium opacity-70 min-[380px]:inline">· {statusLine}</span>
             <IconUnfold class="h-3.5 w-3.5 shrink-0 opacity-60" />
         {:else}
-            <span class="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] {danger ? 'bg-[color-mix(in_srgb,var(--stor-negative),transparent_85%)]' : 'bg-[color-mix(in_srgb,var(--stor-ink)_7%,transparent)] text-[var(--stor-muted-text)]'}">
-                <IconLayers class="h-4 w-4" />
+            <span class="relative flex shrink-0 items-center justify-center {variant === 'foot'
+                ? danger ? 'size-6' : 'size-6 text-[var(--stor-muted-text)]'
+                : danger
+                  ? 'size-8 rounded-[10px] bg-[color-mix(in_srgb,var(--stor-negative),transparent_85%)]'
+                  : 'size-8 rounded-[10px] bg-[color-mix(in_srgb,var(--stor-ink)_7%,transparent)] text-[var(--stor-muted-text)]'}">
+                <IconLayers class={variant === 'foot' ? 'size-[18px]' : 'h-4 w-4'} />
                 {#if showDot}<span class="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full {dotClass} {pulsing ? 'motion-safe:animate-pulse' : ''} {ringClass}" aria-hidden="true"></span>{/if}
             </span>
             {#if variant !== 'tile'}
                 <span class="flex min-w-0 flex-1 flex-col leading-tight">
                     <span class="flex min-w-0 items-center gap-1.5">
                         <span class="truncate text-[13px] font-semibold">{logLabel}</span>
-                        {@render versionTag()}
+                        {#if variant !== 'foot'}{@render versionTag()}{/if}
                     </span>
                     <span class="line-clamp-2 text-[11px] {danger ? '' : 'text-[var(--stor-muted-text)]'}">{statusLine}</span>
                 </span>
