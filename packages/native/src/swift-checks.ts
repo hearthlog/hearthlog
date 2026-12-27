@@ -22,7 +22,7 @@ try {
         "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`,
         "-sdk", sdk,
         "-o", binary,
-        ...["NavigationPolicy", "ShellMessage", "ReminderScheduler", "SiteConfig"].map((name) => path.join(SWIFT_DIRECTORY, "Shared", `${name}.swift`)),
+        ...["AccessToken", "NavigationPolicy", "ShellMessage", "ReminderScheduler", "SiteConfig"].map((name) => path.join(SWIFT_DIRECTORY, "Shared", `${name}.swift`)),
         path.join(SWIFT_DIRECTORY, "Tests", "main.swift"),
     ]);
     const result = spawnSync(binary, { stdio: "inherit" });

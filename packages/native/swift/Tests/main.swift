@@ -61,6 +61,29 @@ expect(development.decide(url("http://127.0.0.1:5180/x"), isMainFrame: true) == 
 expect(development.allowsSignIn(url("http://localhost:5192/login")), "the development Access host works over the app's scheme")
 expect(!development.allowsSignIn(url("http://evil.example/")), "other hosts still need https")
 
+// MARK: AccessToken
+
+func jwt(_ claims: String) -> String {
+    let payload = Data(claims.utf8).base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    return "eyJhbGciOiJSUzI1NiJ9.\(payload).c2ln"
+}
+
+let issued = Date(timeIntervalSince1970: 1_800_000_000)
+let accessToken = AccessToken(jwt(#"{"exp":1800003600}"#) + "\n", now: issued)
+expect(accessToken?.expires == Date(timeIntervalSince1970: 1_800_003_600), "a token decodes with its expiry, without the trailing newline")
+expect(AccessToken(jwt(#"{"exp":1799999999}"#), now: issued) == nil, "an expired token is refused")
+expect(AccessToken(jwt(#"{"sub":"x"}"#), now: issued) == nil, "a token without an expiry is refused")
+expect(AccessToken("Unable to find token for provided application.", now: issued) == nil, "a message is not a token")
+expect(AccessToken("a.b", now: issued) == nil, "two parts are not a token")
+expect(AccessToken(jwt(#"{"exp":1800003600}"#) + "; Path=/", now: issued) == nil, "nothing can be added to the cookie")
+
+let accessCookie = accessToken?.cookie(for: url("https://alpha.example.workers.dev"))
+expect(accessCookie?.name == "CF_Authorization" && accessCookie?.value == accessToken?.value, "the cookie carries the token under Access's name")
+expect(accessCookie?.domain == "alpha.example.workers.dev" && accessCookie?.path == "/", "the cookie is for this host only")
+expect(accessCookie?.isSecure == true && accessCookie?.isHTTPOnly == true, "the cookie is secure and hidden from the page")
+expect(accessToken?.cookie(for: url("http://127.0.0.1:5180"))?.isSecure == false, "a development origin over http can use it")
+
 // MARK: ShellMessage
 
 func message(_ type: String, _ body: [String: Any]) -> ShellMessage? { ShellMessage(["type": type, "body": body]) }
