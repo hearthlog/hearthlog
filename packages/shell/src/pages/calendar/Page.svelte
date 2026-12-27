@@ -149,6 +149,8 @@
     });
 
     const todayMonth = $derived(monthKeyOf(data.today));
+    /** Today's weekday (0 is Monday) while its month is in view; -1 elsewhere. */
+    const todayColumn = $derived(shownMonth === todayMonth ? weekDays(weekStartOf(data.today)).indexOf(data.today) : -1);
     /** The month in view; the header, the summary and the address follow it. */
     let visibleMonth = $state("");
     const shownMonth = $derived(visibleMonth || data.month.key);
@@ -1104,16 +1106,16 @@
             data-under-action={phone.current ? "" : undefined}
         >
         <!-- Phones: the month in view and the sources head the grid; the top bar names the page. -->
-        <div class="-mx-2 -mt-1 mb-1 flex h-10 shrink-0 items-center gap-1.5 pl-2 pr-1 md:hidden">
+        <div class="relative z-[5] -mx-2 -mt-1 mb-1 flex h-10 shrink-0 items-center gap-1.5 pl-2 pr-1 md:hidden">
             <MonthNavigator year={currentYear} month={currentMonth + 1} currentYear={boundaryNow.getFullYear()} currentMonth={boundaryNow.getMonth() + 1} onNavigate={chooseMonth} slide={false} compact phoneArrows={false} class="min-w-0" />
             <div class="ml-auto">{@render sourcesMenu()}</div>
         </div>
         <div class="stor-calendar-grid" role="grid" aria-label={`${monthLabel} days`}>
-            <div class="stor-calendar-week stor-calendar-header stor-glass-strong" role="row">
-                    {#each ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as dayName}
-                    <div role="columnheader" class="px-0.5 py-2 text-center text-xs font-medium text-[var(--stor-muted-text)] sm:px-2.5 sm:text-xs">{dayName}</div>
-                    {/each}
-                </div>
+            <div class="stor-calendar-week stor-calendar-header" role="row">
+                {#each ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as dayName, col (dayName)}
+                    <div role="columnheader" class="stor-calendar-weekday" data-today={col === todayColumn ? "" : undefined}>{dayName}</div>
+                {/each}
+            </div>
                 <div class="stor-calendar-weeks">
                     <!-- The weeks open where the applied data says and read with its source filter, so they wait for it. -->
                     {#if hasPaintedMonth}
@@ -1283,12 +1285,8 @@
 <CalendarFeedsDrawer bind:show={feedsOpen} sources={sources} />
 
 <style>
-    .stor-calendar-header {
-        display: grid;
-        grid-template-columns: repeat(7, minmax(0, 1fr));
-        gap: 2px;
-    }
-    /* The weekday row floats over the weeks as glass; the list starts its weeks below it (`inset`). */
+    /* The weekday names are the first line of the grid: the panel's own surface, lined up with the dates.
+       The list starts its weeks below the row (`inset`), and they pass behind it. */
     .stor-calendar-header.stor-calendar-week {
         position: absolute;
         top: 0;
@@ -1296,9 +1294,24 @@
         right: 0;
         z-index: 4;
         height: 36px;
-        align-items: center;
         padding-bottom: 0;
-        border-radius: 12px;
+        align-items: center;
+        background: var(--stor-surface);
+        /* Covers the hairline of a day that lands between pixels at the row's top and sides. */
+        box-shadow: 0 -2px 0 2px var(--stor-surface);
+        pointer-events: none;
+    }
+    .stor-calendar-weekday {
+        min-width: 0;
+        text-align: center;
+        font-size: 12px;
+        line-height: 16px;
+        font-weight: 500;
+        color: var(--stor-muted-text);
+    }
+    .stor-calendar-weekday[data-today] {
+        font-weight: 600;
+        color: var(--stor-ink);
     }
     .stor-calendar-week {
         position: relative;
@@ -1315,19 +1328,22 @@
         display: none;
     }
     @media (min-width: 1024px) {
-        .stor-calendar-header {
-            gap: 8px;
+        /* The dates are left-aligned here: 4px of day padding, then the number inside its 32px circle. */
+        .stor-calendar-weekday {
+            padding-left: 12px;
+            text-align: left;
         }
         .stor-calendar-week {
             --stor-cal-gap: 8px;
-            --stor-cal-head: 40px;
+            --stor-cal-head: 48px;
             --stor-cal-band-h: 20px;
         }
-        .stor-calendar-week .stor-calendar-day {
-            padding-top: calc(
-                var(--stor-cal-head, 0px) +
-                    var(--stor-cal-bands, 0) * var(--stor-cal-band-h, 0px)
-            );
+        /* The date heads its day; the week's bands run below it, and the day's own events follow them.
+           4px of day padding, this 40px row and a 4px gap make up --stor-cal-head. */
+        .stor-calendar-week .stor-calendar-select {
+            min-height: 40px;
+            /* Holds the 4px itself: the events' own top margin collapses into this one. */
+            margin-bottom: calc(4px + var(--stor-cal-bands, 0) * var(--stor-cal-band-h, 0px));
         }
         .stor-calendar-band {
             display: flex;
@@ -1347,9 +1363,6 @@
         }
         .stor-calendar-band:hover {
             filter: brightness(0.97);
-        }
-        .stor-calendar-header {
-            padding-top: 0;
         }
     }
 </style>

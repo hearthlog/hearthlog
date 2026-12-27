@@ -562,7 +562,7 @@ function elevationVariables(mode: ResolvedTheme): Record<string, string> {
 }
 
 /**
- * Glass: chrome that content scrolls under (a stuck page header, the calendar's weekday row, the phone header,
+ * Glass: chrome that content scrolls under (a stuck page header, the phone header,
  * tab bar and page action). A tint over a light blur, a rim lit from the top left and the bottom right, a soft inner
  * glow for thickness and a float shadow. Text sits only on the strong tint. The selected option in a glass control
  * is the droplet, a clearer lens with its own rim. `glass.css` turns all of it solid where blur is missing or the
