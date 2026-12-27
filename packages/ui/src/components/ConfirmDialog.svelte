@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { AlertDialog } from "bits-ui";
 	import { cn } from "../utils/cn.js";
+	import { joinConfirm } from "../utils/joined-surfaces.js";
 	import { buttonVariants, filledDestructive } from "./ui/button-variants.js";
 	import { primaryShortcut } from "./overlay-keys.js";
 
@@ -64,7 +65,7 @@
 	<AlertDialog.Portal>
 		<AlertDialog.Overlay class="stor-backdrop fixed inset-0 z-[var(--stor-layer-dialog)]" />
 		<AlertDialog.Content onOpenAutoFocus={focusCancel} class="stor-sheet stor-dialog fixed inset-x-4 bottom-4 z-[var(--stor-layer-dialog-content)] flex max-h-[calc(100dvh-2rem-env(safe-area-inset-top))] flex-col overflow-hidden rounded-[var(--stor-panel-radius)] outline-none sm:left-1/2 sm:top-1/2 sm:bottom-auto sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2">
-			<header class="shrink-0 px-5 pb-2 pt-5 sm:px-6 sm:pt-6">
+			<header {@attach joinConfirm} class="shrink-0 px-5 pb-2 pt-5 sm:px-6 sm:pt-6">
 				<AlertDialog.Title level={3} class="stor-title-2 text-[var(--stor-ink)]">
 					{title}
 				</AlertDialog.Title>

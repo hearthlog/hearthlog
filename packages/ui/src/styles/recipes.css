@@ -387,11 +387,51 @@
 @media (min-width: 1024px) {
     .stor-metric-value { font-size: 26px; line-height: 32px; }
     .stor-metric[data-size="lg"] .stor-metric-value { font-size: var(--stor-text-display); line-height: var(--stor-text-display-line); }
-    .stor-drawer { top: 16px; right: 16px; height: calc(100dvh - 32px); max-width: 28rem; border-radius: 24px; overflow: hidden; padding-top: 0; }
+    .stor-drawer { top: 12px; right: 12px; height: calc(100dvh - 24px); max-width: 28rem; border-radius: 22px; overflow: hidden; padding-top: 0; }
     .stor-drawer[data-size="lg"] { max-width: 36rem; }
-    body:has([data-stor-drawer]) .stor-notifications { right: calc(28rem + 32px); max-width: calc(100vw - 28rem - 48px); }
-    body:has([data-stor-drawer][data-size="lg"]) .stor-notifications { right: calc(36rem + 32px); max-width: calc(100vw - 36rem - 48px); }
+    body:has([data-stor-drawer]) .stor-notifications { right: calc(28rem + 24px); max-width: calc(100vw - 28rem - 36px); }
+    body:has([data-stor-drawer][data-size="lg"]) .stor-notifications { right: calc(36rem + 24px); max-width: calc(100vw - 36rem - 36px); }
+    /* The panel is one more layer on the page, not a stop: the page behind it only quiets down. */
+    .stor-drawer-overlay { background: rgba(34, 29, 24, .055); -webkit-backdrop-filter: none; backdrop-filter: none; }
+    html[data-theme="dark"] .stor-drawer-overlay { background: rgba(0, 0, 0, .28); }
 }
+
+/* Joined surfaces (utils/joined-surfaces.ts): one outline and one shadow around a menu and its control, or the side
+   panel and its row. The surface keeps its fill and gives up its own shadow. */
+.stor-joint {
+    position: fixed; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; opacity: 0;
+    filter: drop-shadow(0 1px 2px rgba(34, 29, 24, .1)) drop-shadow(0 12px 22px rgba(34, 29, 24, .15));
+    transition: opacity var(--stor-dur-1) var(--stor-ease-in);
+}
+.stor-joint[data-ready] { opacity: 1; transition: none; }
+.stor-joint[data-kind="panel"] { filter: drop-shadow(0 2px 5px rgba(34, 29, 24, .08)) drop-shadow(0 22px 38px rgba(34, 29, 24, .18)); }
+.stor-joint[data-kind="panel"]:not([data-ready]) { transition: opacity var(--stor-overlay-exit-fade); }
+html[data-theme="dark"] .stor-joint { filter: drop-shadow(0 0 .5px rgba(255, 244, 230, .3)) drop-shadow(0 2px 3px rgba(0, 0, 0, .5)) drop-shadow(0 16px 26px rgba(0, 0, 0, .55)); }
+[data-side][data-stor-joined], .stor-drawer[data-stor-joined], .stor-dialog[data-stor-joined] { box-shadow: none; }
+[data-side][data-stor-joined] { transform: none; }
+.stor-drawer[data-stor-joined] { transform: none; transition: none; }
+.stor-drawer[data-stor-joined][data-ending-style] { transition: opacity var(--stor-drawer-exit-fade); }
+:is([data-stor-joined="above"], [data-stor-joined="below"], [data-stor-joined="left"]) { box-shadow: none !important; }
+[data-stor-joined="above"], [data-stor-joined="below"] { background: var(--stor-surface-overlay) !important; }
+[data-stor-joined="above"] { border-radius: var(--stor-joint-radius) var(--stor-joint-radius) 0 0 !important; }
+[data-stor-joined="below"] { border-radius: 0 0 var(--stor-joint-radius) var(--stor-joint-radius) !important; }
+/* The row under the panel shows all of itself in the part that stays free. */
+[data-stor-joined="left"] {
+    padding-inline-end: calc(var(--stor-joint-cover, 0px) + 12px) !important;
+    border-radius: var(--stor-joint-radius) 0 0 var(--stor-joint-radius);
+    background: var(--stor-surface-sheet) !important;
+}
+/* A question joined to the button that asked it. */
+.stor-dialog[data-stor-joined] {
+    inset: auto; left: var(--stor-joint-left); top: var(--stor-joint-top); width: min(21rem, calc(100vw - 24px));
+    translate: none; transform: none; border-radius: 16px;
+    transition: opacity var(--stor-dur-2) var(--stor-ease-out);
+}
+.stor-dialog[data-stor-joined] > header { padding: 16px 18px 4px; }
+.stor-dialog[data-stor-joined] > header > * { font-size: 15px; line-height: 20px; }
+.stor-dialog[data-stor-joined] > header + div { padding-inline: 18px; font-size: 13.5px; }
+.stor-dialog[data-stor-joined] > footer { padding: 14px 16px 16px; }
+.stor-backdrop[data-stor-joined] { background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
 
 .stor-refined .stor-segmented-option { min-height: 44px; }
 

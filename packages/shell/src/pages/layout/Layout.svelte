@@ -5,6 +5,7 @@
     import { arrive, cancelArrival, headerText } from '../../components/layout/page-motion.js';
     import { foldSidebar, stopFold } from '../../components/layout/sidebar-motion.js';
     import { stopMotion } from '@hearthlog/ui/utils/motion.js';
+    import { trackJoints } from '@hearthlog/ui/utils/joined-surfaces.js';
     import { trackOrigins } from '@hearthlog/ui/utils/surface-motion.js';
     import { goto, beforeNavigate, onNavigate } from "$app/navigation";
     import { installShortcuts } from "@hearthlog/shell/components/layout/shortcuts.js";
@@ -125,12 +126,14 @@
         const preference = matchMedia('(prefers-reduced-motion: reduce)');
         const stop = () => { cancelArrival(); stopFold(); stopMotion(); };
         const release = trackOrigins();
+        const separate = trackJoints();
         preference.addEventListener('change', stop);
         window.addEventListener('resize', stopFold);
         document.addEventListener('pointerdown', cancelArrival, true);
         return () => {
             stop();
             release();
+            separate();
             preference.removeEventListener('change', stop);
             window.removeEventListener('resize', stopFold);
             document.removeEventListener('pointerdown', cancelArrival, true);
