@@ -92,7 +92,8 @@ export function surfaceMotion(anchor: HTMLElement) {
         || origin.picker !== anchor.hasAttribute('data-month-picker')) return;
     pending = undefined;
     const panel = anchor.closest<HTMLElement>(sheet);
-    if (!panel) return;
+    // A panel joined to its row grows from it already (joined-surfaces.ts).
+    if (!panel || panel.hasAttribute('data-stor-joined')) return;
     const destination = panel.querySelector<HTMLElement>('[data-motion-destination]');
     if (origin.id && destination?.dataset.motionDestination !== origin.id) return;
     const key = origin.id || origin.mobile || origin.node;

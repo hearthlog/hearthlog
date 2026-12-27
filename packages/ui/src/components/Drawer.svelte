@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { joinPanelToRow } from '../utils/joined-surfaces.js';
     import { surfaceMotion } from '../utils/surface-motion.js';
     import { Dialog } from "bits-ui";
     import type { Snippet } from "svelte";
@@ -94,7 +95,7 @@
             class="stor-drawer fixed right-0 top-0 z-[var(--stor-layer-sheet-content)] flex w-full flex-col pt-[env(safe-area-inset-top)] outline-none"
         >
             <span class="stor-drawer-grabber" aria-hidden="true"></span>
-            <header {@attach surfaceMotion} class="stor-drawer-header flex items-start gap-3 px-4 py-4 lg:pb-2 lg:pl-6 lg:pr-5 lg:pt-5">
+            <header {@attach joinPanelToRow} {@attach surfaceMotion} class="stor-drawer-header flex items-start gap-3 px-4 py-4 lg:pb-2 lg:pl-6 lg:pr-5 lg:pt-5">
                 {#if stacked}
                     <button
                         type="button"

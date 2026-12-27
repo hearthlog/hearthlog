@@ -478,6 +478,16 @@ gap. `hearthlog check-module` warns about borders, dividers and rings in a modul
 (`z-[var(--stor-layer-menu)]`), not literal z-index numbers, and do not use raw
 Tailwind `shadow-sm/md/lg/xl`.
 
+**Joined surfaces** (`packages/ui/src/utils/joined-surfaces.ts`, installed by the shell layout). A menu is one piece
+with the control that opened it: one outline, one shadow, an inward curve where they meet. Any Bits menu, popover,
+select or date picker on `--stor-surface-overlay` that opens above or below its control joins by itself, in modules
+too; do not draw your own arrow, gap or shadow. A menu on another colour, one that opens sideways, and one whose
+control has a filled colour stay separate, and `data-stor-separate` on the content opts out. From `lg` the side panel
+(`Drawer`) grows out of the row that opened it: give the row `data-motion-source` or `data-panel-origin` with its id.
+The row keeps its content in the part the panel leaves free (`--stor-joint-cover`). A new item has no row and slides
+in. `ConfirmDialog` joins the drawer footer button or the row menu that asked. Phones keep bottom sheets and centred
+questions; forced colours and more contrast keep separate, outlined surfaces.
+
 Layout, type, and motion tokens live in `packages/ui/src/styles/base.css` `:root`:
 `--stor-section-gap`, `--stor-panel-padding`, `--stor-panel-radius`,
 `--stor-mobile-*` (header/nav/action geometry, safe-area aware),
