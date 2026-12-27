@@ -91,8 +91,8 @@
     );
 
     const syncPhase = $derived.by(() => getSyncPhase());
-    /** Pages whose endless lists scroll themselves, so the page fits the screen from lg. */
-    const FIT_SECTIONS = ["/calendar"];
+    /** Pages whose single sheets scroll themselves, so the page fits the screen from lg. */
+    const FIT_SECTIONS = ["/calendar", "/entities", "/developer"];
     /** Module pages that fit (Finance's months, Health's day pages; `/calories/foods` is an ordinary page). */
     const FIT_PAGES = MODULE_ROUTES.filter((route) => route.fitsScreen).map((route) => route.path);
     function pageFitsScreen(pathname: string): boolean {

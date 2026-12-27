@@ -40,7 +40,7 @@ async function addEvent(page, title, options = {}) {
     await dialog.getByLabel('Event title').fill(title);
     if (options.time) await dialog.getByLabel('Time').fill(options.time);
     if (options.notes) await dialog.getByLabel('Notes').fill(options.notes);
-    if (options.pinned) await dialog.getByRole('checkbox', { name: 'Pin event' }).click();
+    if (options.pinned) await dialog.getByRole('switch', { name: 'Pin this event' }).click();
     await dialog.getByRole('button', { name: 'Add event' }).click();
 }
 
@@ -78,9 +78,11 @@ test('creates, pins, edits, and deletes a calendar event', async ({ page }) => {
     await editDialog.getByRole('button', { name: 'Save changes' }).click();
     await expect(day.getByText(editedTitle, { exact: true })).toBeVisible();
 
+    await page.getByTestId('calendar-glance').click();
     const pinned = page.getByRole('region', { name: 'Pinned events' });
     await pinned.getByRole('button', { name: `Unpin ${editedTitle}` }).click();
     await expect(pinned.getByText(editedTitle, { exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
 
     await day.getByRole('button', { name: `${editedTitle}, All day` }).click();
     await page.getByRole('dialog', { name: 'Edit event' })

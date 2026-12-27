@@ -1,8 +1,9 @@
 <script lang="ts">
-    import Checkbox from "@hearthlog/ui/components/ui/Checkbox.svelte";
     import Field from "@hearthlog/ui/components/ui/Field.svelte";
     import Input from "@hearthlog/ui/components/ui/Input.svelte";
+    import Notice from "@hearthlog/ui/components/ui/Notice.svelte";
     import Select from "@hearthlog/ui/components/ui/Select.svelte";
+    import Switch from "@hearthlog/ui/components/ui/Switch.svelte";
     import type { DynamicFieldDefinition } from "@hearthlog/runtime/event/meta-entity-types.js";
     import {
         calendarDraftError,
@@ -55,26 +56,16 @@
 </script>
 
 <div class="space-y-4 rounded-xl bg-[var(--stor-surface-muted)] p-4">
-    <div class="flex items-start justify-between gap-3">
-        <div>
-            <h3 class="text-base font-semibold text-[var(--stor-ink)]">Calendar</h3>
-            <p class="mt-0.5 text-xs text-[var(--stor-muted-text)]">
-                Show records from this entity on the Calendar page.
-            </p>
-        </div>
-        <label class="flex items-center gap-2 whitespace-nowrap text-sm text-[var(--stor-ink)]">
-            <Checkbox
-                checked={draft.enabled}
-                onCheckedChange={(checked) => setEnabled(Boolean(checked))}
-                aria-label="Show on calendar"
-            />
-            On calendar
-        </label>
-    </div>
+    <Switch
+        checked={draft.enabled}
+        label="Show on calendar"
+        hint="Show records from this entity on the Calendar page."
+        onCheckedChange={setEnabled}
+    />
 
     {#if draft.enabled}
         {#if dateOptions.length === 0}
-            <p class="text-xs text-[var(--stor-muted-text)]">
+            <p class="text-caption text-[var(--stor-muted-text)]">
                 Add a datetime field first, then choose it as the calendar date.
             </p>
         {:else}
@@ -142,7 +133,7 @@
                 </Field>
             </div>
             {#if error}
-                <p class="text-xs text-[var(--stor-negative)]" role="alert">{error}</p>
+                <Notice tone="negative" role="alert">{error}</Notice>
             {/if}
         {/if}
     {/if}

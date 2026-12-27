@@ -6,33 +6,36 @@
     import IconLight from "~icons/mdi/white-balance-sunny";
     import IconDark from "~icons/mdi/weather-night";
 
-    let { compact = false }: { compact?: boolean } = $props();
+    let { compact = true }: { compact?: boolean } = $props();
 
     const options: {
         value: ThemePreference;
         label: string;
-        description: string;
         icon: typeof IconDesktop;
     }[] = [
-        { value: "system", label: "System", description: "Match this device", icon: IconDesktop },
-        { value: "light", label: "Light", description: "Always use light mode", icon: IconLight },
-        { value: "dark", label: "Dark", description: "Always use dark mode", icon: IconDark },
+        { value: "system", label: "System", icon: IconDesktop },
+        { value: "light", label: "Light", icon: IconLight },
+        { value: "dark", label: "Dark", icon: IconDark },
     ];
-    let dense = $state(typeof document !== 'undefined' && document.documentElement.dataset.density === 'compact');
+    let dense = $state(typeof document !== "undefined" && document.documentElement.dataset.density === "compact");
 
     function changeDensity(compactRows: boolean): void {
         dense = compactRows;
-        const value = dense ? 'compact' : 'comfortable';
+        const value = dense ? "compact" : "comfortable";
         document.documentElement.dataset.density = value;
-        try { localStorage.setItem('stor:density', value); }
+        try { localStorage.setItem("stor:density", value); }
         catch { /* Still apply the choice in this window. */ }
     }
 </script>
 
-{#if compact}
-<fieldset class="stor-segmented-control grid grid-cols-3 gap-1 rounded-xl p-1" aria-label="Appearance" {@attach tabIndicator}>
+<fieldset
+    class="stor-segmented-control grid grid-cols-3 gap-1 rounded-xl p-1"
+    data-compact={compact ? "" : undefined}
+    aria-label="Appearance"
+    {@attach tabIndicator}
+>
     <legend class="sr-only">Appearance</legend>
-    {#each options as option}
+    {#each options as option (option.value)}
         {@const Icon = option.icon}
         {@const selected = appearance.preference === option.value}
         <label
@@ -52,41 +55,23 @@
         </label>
     {/each}
 </fieldset>
-{:else}
-<fieldset class="grid gap-1" aria-label="Appearance">
-    <legend class="sr-only">Appearance</legend>
-    {#each options as option}
-        {@const Icon = option.icon}
-        <label
-            class="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-left transition hover:bg-[var(--stor-surface-hover)]"
-            class:bg-[var(--stor-selected)]={appearance.preference === option.value}
-        >
-            <input
-                class="sr-only"
-                type="radio"
-                name="stor-appearance"
-                value={option.value}
-                checked={appearance.preference === option.value}
-                onchange={() => appearance.setPreference(option.value)}
-            />
-            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--stor-surface-raised)] text-[var(--stor-accent-strong)] shadow-[var(--stor-elevation-2)]">
-                <Icon class="h-4 w-4" />
-            </span>
-            <span class="min-w-0">
-                <span class="block text-sm font-semibold text-[var(--stor-ink)]">{option.label}</span>
-                <span class="block text-xs text-[var(--stor-muted-text)]">{option.description}</span>
-            </span>
-            <span
-                class="ml-auto h-2.5 w-2.5 rounded-full border border-[var(--stor-field-border)]"
-                class:bg-[var(--stor-action)]={appearance.preference === option.value}
-                aria-hidden="true"
-            ></span>
-        </label>
-    {/each}
-</fieldset>
-{/if}
 
-<label class="mt-1 flex min-h-11 cursor-pointer items-center justify-between gap-3 px-2 text-sm">
-    Compact tables
-    <input type="checkbox" checked={dense} onchange={(event) => changeDensity(event.currentTarget.checked)} />
+<label class="mt-2 flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-[10px] px-1.5 text-sm font-medium text-[var(--stor-ink)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[var(--stor-focus)]">
+    <span>Compact tables</span>
+    <span class="relative inline-flex h-6 w-10 shrink-0 items-center">
+        <input
+            type="checkbox"
+            class="absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0"
+            checked={dense}
+            onchange={(event) => changeDensity(event.currentTarget.checked)}
+        />
+        <span
+            class="pointer-events-none relative h-6 w-10 rounded-full transition-colors duration-[var(--stor-dur-2)] {dense ? 'bg-[var(--stor-action)]' : 'bg-[var(--stor-surface-well)] shadow-[inset_0_0_0_1.5px_var(--stor-field-line)]'}"
+            aria-hidden="true"
+        >
+            <span
+                class="absolute top-[3px] h-[18px] w-[18px] rounded-full shadow-[0_1px_2px_rgb(0_0_0/.2)] transition-[left] duration-[var(--stor-dur-2)] {dense ? 'left-[19px] bg-[var(--stor-action-text)]' : 'left-[3px] bg-[var(--stor-surface-raised)]'}"
+            ></span>
+        </span>
+    </span>
 </label>

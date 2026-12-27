@@ -87,21 +87,26 @@
     </p>
 {/if}
 {#if state?.available}
-    <details class="mb-4">
-        <summary class="min-h-11 cursor-pointer py-2 text-sm text-[var(--stor-muted-text)]">Log maintenance</summary>
-        <div class="flex flex-wrap items-center gap-2 py-2">
-            <CommandOnly>
-                <Button size="sm" variant="secondary" disabled={busy || running || retry} onclick={() => run('snapshot')}>Create snapshot</Button>
-                <Button size="sm" variant="secondary" disabled={busy || running || retry || !state.checkpoint || state.checkpoint.throughVersion <= state.compactedThroughVersion}
-                    onclick={reviewCompaction}>Compact log…</Button>
-                {#if retry}<Button size="sm" disabled={busy} onclick={() => run()}>Retry</Button>{/if}
-            </CommandOnly>
+    <details class="group mb-4 rounded-xl bg-[var(--stor-surface-muted)] px-3 py-1">
+        <summary class="flex min-h-10 cursor-pointer list-none items-center justify-between text-sm font-medium text-[var(--stor-muted-text)] hover:text-[var(--stor-ink)] [&::-webkit-details-marker]:hidden">
+            <span>Log maintenance</span>
+            <span class="text-xs transition-transform group-open:rotate-180" aria-hidden="true">▾</span>
+        </summary>
+        <div class="pb-2">
+            <div class="flex flex-wrap items-center gap-2 py-2">
+                <CommandOnly>
+                    <Button size="sm" variant="secondary" disabled={busy || running || retry} onclick={() => run('snapshot')}>Create snapshot</Button>
+                    <Button size="sm" variant="secondary" disabled={busy || running || retry || !state.checkpoint || state.checkpoint.throughVersion <= state.compactedThroughVersion}
+                        onclick={reviewCompaction}>Compact log…</Button>
+                    {#if retry}<Button size="sm" disabled={busy} onclick={() => run()}>Retry</Button>{/if}
+                </CommandOnly>
+            </div>
+            {#if state.checkpoint}<p class="text-xs text-[var(--stor-muted-text)]">Snapshot through version {formatNumber(state.checkpoint.throughVersion)} · {formatNumber(state.checkpoint.eventCount)} replay facts</p>{/if}
+            {#if state.compactedThroughVersion}<p class="text-xs text-[var(--stor-muted-text)]">Archived through version {formatNumber(state.compactedThroughVersion)}. Older history remains available online.</p>{/if}
+            {#if state.job}<p role="status" class="mt-1 text-xs text-[var(--stor-muted-text)]">{statusLine}</p>{/if}
+            {#if state.job?.error}<p role="alert" class="mt-1 text-xs text-[var(--stor-negative)]">{state.job.error}{#if state.job.status !== 'failed' && state.job.retryAt} · retrying {new Date(state.job.retryAt).toLocaleTimeString()}{/if}</p>{/if}
+            {#if error}<p role="alert" class="mt-2 text-sm text-[var(--stor-negative)]">{error}</p>{/if}
         </div>
-        {#if state.checkpoint}<p class="text-xs text-[var(--stor-muted-text)]">Snapshot through version {formatNumber(state.checkpoint.throughVersion)} · {formatNumber(state.checkpoint.eventCount)} replay facts</p>{/if}
-        {#if state.compactedThroughVersion}<p class="text-xs text-[var(--stor-muted-text)]">Archived through version {formatNumber(state.compactedThroughVersion)}. Older history remains available online.</p>{/if}
-        {#if state.job}<p role="status" class="mt-1 text-xs text-[var(--stor-muted-text)]">{statusLine}</p>{/if}
-        {#if state.job?.error}<p role="alert" class="mt-1 text-xs text-[var(--stor-negative)]">{state.job.error}{#if state.job.status !== 'failed' && state.job.retryAt} · retrying {new Date(state.job.retryAt).toLocaleTimeString()}{/if}</p>{/if}
-        {#if error}<p role="alert" class="mt-2 text-sm text-[var(--stor-negative)]">{error}</p>{/if}
     </details>
 {/if}
 

@@ -6,7 +6,8 @@
 		children,
 		hideWhenModalOpen = false,
 		isModalOpen = false,
-		hidden = false
+		hidden = false,
+		layout = 'pill'
 	}: {
 		children: Snippet;
 		/** Set while a drawer/scanner/dialog from this page is open. */
@@ -14,6 +15,8 @@
 		isModalOpen?: boolean;
 		/** Set while another surface (for example a selection bar) owns the mobile action area. */
 		hidden?: boolean;
+		/** `pill` floats a compact CTA at the bottom-right; `bar` spans full-width like Health's thumb bar. */
+		layout?: 'pill' | 'bar';
 	} = $props();
 
 	const isHidden = $derived(hidden || (hideWhenModalOpen && isModalOpen));
@@ -37,7 +40,7 @@
 
 {#if !isHidden}
 	<CommandOnly>
-		<div class="stor-mobile-action lg:hidden" data-moving={moving ? '' : undefined}>
+		<div class="stor-mobile-action lg:hidden" data-layout={layout} data-moving={moving ? '' : undefined}>
 			{@render children()}
 		</div>
 	</CommandOnly>
