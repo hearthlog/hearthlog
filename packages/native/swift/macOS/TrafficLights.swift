@@ -5,7 +5,7 @@ import AppKit
 @MainActor
 final class TrafficLights {
     /// Before the page reports: the expanded sidebar's brand row.
-    static let fallback = CGPoint(x: 26, y: 38)
+    static let fallback = CGPoint(x: 14, y: 38)
 
     private weak var window: NSWindow?
     private var anchor = TrafficLights.fallback
