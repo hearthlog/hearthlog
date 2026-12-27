@@ -1,15 +1,12 @@
 <script lang="ts">
-    import { MediaQuery } from "svelte/reactivity";
     import { appearance } from "@hearthlog/runtime/theme/appearance.svelte.js";
     import type { ThemePreference } from "@hearthlog/contracts/tenant/theme";
-    import Switch from "@hearthlog/ui/components/ui/Switch.svelte";
     import { tabIndicator } from "@hearthlog/ui/components/ui/tab-indicator.js";
     import IconDesktop from "~icons/mdi/monitor";
     import IconLight from "~icons/mdi/white-balance-sunny";
     import IconDark from "~icons/mdi/weather-night";
 
     let { compact = true }: { compact?: boolean } = $props();
-    const finePointer = new MediaQuery("(pointer: fine)");
 
     const options: {
         value: ThemePreference;
@@ -59,8 +56,20 @@
     {/each}
 </fieldset>
 
-{#if finePointer.current}
-    <div class="mt-2 px-1">
-        <Switch checked={dense} label="Compact tables" onCheckedChange={changeDensity} />
-    </div>
-{/if}
+<label class="mt-2 flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-[10px] px-1.5 text-sm font-medium text-[var(--stor-ink)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[var(--stor-focus)]">
+    <span>Compact tables</span>
+    <input
+        type="checkbox"
+        class="sr-only"
+        checked={dense}
+        onchange={(event) => changeDensity(event.currentTarget.checked)}
+    />
+    <span
+        class="relative h-6 w-10 shrink-0 rounded-full transition-colors duration-[var(--stor-dur-2)] {dense ? 'bg-[var(--stor-action)]' : 'bg-[var(--stor-surface-well)] shadow-[inset_0_0_0_1.5px_var(--stor-field-line)]'}"
+        aria-hidden="true"
+    >
+        <span
+            class="absolute top-[3px] h-[18px] w-[18px] rounded-full shadow-[0_1px_2px_rgb(0_0_0/.2)] transition-[left] duration-[var(--stor-dur-2)] {dense ? 'left-[19px] bg-[var(--stor-action-text)]' : 'left-[3px] bg-[var(--stor-surface-raised)]'}"
+        ></span>
+    </span>
+</label>
