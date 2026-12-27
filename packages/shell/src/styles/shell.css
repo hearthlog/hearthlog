@@ -275,7 +275,8 @@ body:has([data-stor-drawer]) .stor-mobile-fab { visibility: hidden; }
    glass, and one canvas tint covers the content and the space around the translucent sidebar. */
 
 html[data-stor-shell="mac"] {
-    --stor-shell-titlebar: 52px;
+    /* Its centre, 38px, is where the page head's first line sits (see the end of this block). */
+    --stor-shell-titlebar: 76px;
     --stor-shell-lights: 62px;
     --stor-shell-canvas-tint: 86%;
     --stor-shell-sidebar-tint: 56%;
@@ -307,6 +308,10 @@ html[data-stor-shell="mac"]:not([data-sidebar-collapsed="true"]) [data-testid="d
 /* Full screen hides the window controls, so their space goes back to the wordmark. */
 
 html[data-stor-shell="mac"][data-stor-fullscreen] .stor-lights { display: none; }
+
+/* The section tabs share a line with the window controls: 12px above the page, 4px here, half of the 44px line. */
+
+html[data-stor-shell="mac"] [data-stor-main] > .stor-page-head { padding-top: 4px; }
 
 /* iOS: edge to edge with glass bars. The header and the dock stay web; content scrolls under them. */
 

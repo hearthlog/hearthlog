@@ -82,6 +82,10 @@ final class StorWebHost: NSObject {
                 forMainFrameOnly: true
             ))
         }
+        #if os(macOS)
+        // Off by default in a web view; the page's own full screen buttons (a video player) need it.
+        configuration.preferences.isElementFullscreenEnabled = true
+        #endif
         #if os(iOS)
         // Service workers and script messages need App-Bound Domains on iOS; the tenant host is
         // listed in Info.plist as WKAppBoundDomains.
