@@ -6,7 +6,7 @@ import { version } from '$app/env';
 import { assets, immutable, prerendered } from '$app/manifest';
 import { self } from '$app/service-worker';
 import { workerAssets } from 'virtual:worker-assets';
-import { clientsClaim, type RouteHandlerCallback } from 'workbox-core';
+import { cacheNames, clientsClaim, type RouteHandlerCallback } from 'workbox-core';
 import { ExpirationPlugin } from 'workbox-expiration';
 import {
     cleanupOutdatedCaches,
@@ -20,6 +20,7 @@ import { CacheFirst, NetworkOnly } from 'workbox-strategies';
 import { ACCESS_REAUTH_QUERY_PARAM } from '@hearthlog/runtime/access/session.js';
 import { bypassesWorker } from './media-requests.js';
 import { PRECACHE_EXTRA_PATHS, precacheEntries } from './offline-bundle.js';
+import { keepOutgoingVersion, matchPreviousVersion } from './previous-versions.js';
 
 const APP_SHELL_URL = '/index.html';
 
@@ -42,7 +43,12 @@ registerRoute(
     },
 );
 
-precacheAndRoute(precacheManifest(), {
+const manifest = precacheManifest();
+self.addEventListener('install', (event) => {
+    event.waitUntil(keepOutgoingVersion(caches, cacheNames.precache, new Set(manifest.map(({ url }) => url))));
+});
+
+precacheAndRoute(manifest, {
     ignoreURLParametersMatching: [/^utm_/, /^fbclid$/],
 });
 cleanupOutdatedCaches();
@@ -104,6 +110,8 @@ const immutableAssetStrategy = new CacheFirst({
 registerRoute(
     ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/_app/immutable/'),
     async (options) => {
+        const previous = await matchPreviousVersion(caches, options.request);
+        if (previous) return previous;
         const response = await immutableAssetStrategy.handle(options);
         if (!isHtmlResponse(response)) return response;
         return new Response('Not found', {

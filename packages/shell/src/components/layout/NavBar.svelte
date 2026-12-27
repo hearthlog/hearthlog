@@ -20,6 +20,7 @@
     import { sectionTabs } from "@hearthlog/ui/state/section-tabs.svelte.js";
     import Tooltip from "@hearthlog/ui/components/ui/Tooltip.svelte";
     import LogStatusChip from "./LogStatusChip.svelte";
+    import AppUpdateNotice from "./AppUpdateNotice.svelte";
     import { logVersion, refreshLogVersion } from "@hearthlog/runtime/store/log-version.svelte.js";
     import Drawer from '@hearthlog/ui/components/Drawer.svelte';
     import Button from '@hearthlog/ui/components/ui/Button.svelte';
@@ -585,6 +586,7 @@
         {/if}
     </nav>
 
+    <div class="shrink-0 {collapsed ? 'px-2' : 'mx-3 pb-1.5'} empty:hidden"><AppUpdateNotice variant={collapsed ? "tile" : "foot"} /></div>
     <div class="shrink-0 {collapsed ? 'flex flex-col items-center gap-0.5 px-2 py-2.5' : 'mx-3 flex items-center gap-1 border-t border-[var(--stor-border)] pt-2.5 pb-3'}">
         <LogStatusChip
             variant={collapsed ? "tile" : "foot"}

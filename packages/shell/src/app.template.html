@@ -72,7 +72,12 @@
                     if (liveStatus) liveStatus.textContent = `${message} You can retry without clearing local data.`;
                 }
 
+                let mounted = false;
                 function recoverFromModuleFailure(event) {
+                    // Once the app runs, a missing file is the router's to handle: it opens the page being
+                    // visited in the new version. Reloading here would interrupt the page in use, even for a
+                    // link that was only hovered.
+                    if (mounted) return;
                     // Do NOT preventDefault(): Vite resolves a failed dynamic
                     // `import()` with `undefined` when `vite:preloadError` is
                     // cancelled, which makes SvelteKit crash reading
@@ -102,6 +107,7 @@
                 }
 
                 addEventListener('stor:app-mounted', () => {
+                    mounted = true;
                     clearTimeout(recoveryTimer);
                     const shell = document.getElementById('stor-boot-shell');
                     const status = document.getElementById('stor-boot-status');
