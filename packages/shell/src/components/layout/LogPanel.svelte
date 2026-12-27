@@ -4,8 +4,9 @@
     import { historyUrlState } from '@hearthlog/runtime/history/url.js';
     import Drawer from '@hearthlog/ui/components/Drawer.svelte';
     import Button from '@hearthlog/ui/components/ui/Button.svelte';
-    import Input from '@hearthlog/ui/components/ui/Input.svelte';
+    import SearchField from '@hearthlog/ui/components/ui/SearchField.svelte';
     import Select from '@hearthlog/ui/components/ui/Select.svelte';
+    import { MediaQuery } from 'svelte/reactivity';
     import { tabIndicator } from '@hearthlog/ui/components/ui/tab-indicator.js';
     import LogHistory from '../history/LogHistory.svelte';
     import LogMap from '../history/LogMap.svelte';
@@ -25,6 +26,7 @@
     import IconLayers from '~icons/mdi/layers-outline';
     import IconCopy from '~icons/mdi/content-copy';
     import IconPlus from '~icons/mdi/plus';
+    import IconTimeline from '~icons/mdi/timeline-outline';
 
     let {
         show,
@@ -69,6 +71,9 @@
     let span = $state<MapSpan | null>(null);
     let reveal = $state<{ id: string; nonce: number } | null>(null);
     let query = $state('');
+    const wide = new MediaQuery('min-width: 640px');
+    let mapChoice = $state<boolean | null>(null);
+    const mapOpen = $derived(mapChoice ?? wide.current);
 
     function navigate(values: Record<string, string | null>, replace = false) {
         const url = new URL(window.location.href);
@@ -150,10 +155,10 @@
     }
 </script>
 
-<Drawer {show} title={currentLogName ?? 'Your log'} onClose={() => { if (!forkBusy) onClose(); }}
+<Drawer {show} size="lg" title={currentLogName ?? 'Your log'} onClose={() => { if (!forkBusy) onClose(); }}
     footer={view.tab === 'logs' || view.step === 'copy' || (view.step === 'fork' && view.action) ? panelFooter : undefined}>
     {#snippet lead()}
-        <div class="space-y-3">
+        <div class="space-y-2.5">
             {#if ancestors.length > 0}
                 <p class="-mt-2 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-[var(--stor-muted-text)]" aria-label="Where this log came from">
                     <IconLayers class="mr-0.5 h-3.5 w-3.5" />
@@ -170,20 +175,26 @@
                     <button type="button" class="stor-segmented-option flex-1" aria-pressed={view.tab === 'history'} onclick={() => changeTab('history')}>History</button>
                     <button type="button" class="stor-segmented-option flex-1" aria-pressed={view.tab === 'logs'} onclick={() => changeTab('logs')}>Logs</button>
                 </div>
+                {#if view.tab === 'history' && shown.length > 0 && span}
+                    <Button variant="secondary" size="sm" aria-pressed={mapOpen} aria-label={mapOpen ? 'Hide timeline map' : 'Show timeline map'}
+                        onclick={() => { mapChoice = !mapOpen; }}>
+                        <IconTimeline class="h-4 w-4" /><span class="max-sm:hidden">Map</span>
+                    </Button>
+                {/if}
                 <Button variant="secondary" size="sm" disabled={forkBusy} aria-pressed={view.step === 'copy'}
                     onclick={() => navigate({ logPanel: 'activity', historyStep: view.step === 'copy' ? null : 'copy', historyAction: null })}>
-                    <IconCopy class="h-4 w-4" />Copy this log
+                    <IconCopy class="h-4 w-4" /><span class="max-sm:hidden">Copy this log</span><span class="sm:hidden">Copy</span>
                 </Button>
             </div>
             {#if view.tab === 'history'}
-                {#if shown.length > 0 && span}
+                {#if mapOpen && shown.length > 0 && span}
                     <LogMap nodes={shown} {logs} {currentLogId} {points} {span} {range} openActionId={view.action}
                         disabled={switchingLogId !== null || forkBusy} onOpen={(id) => void openLog(id)}
                         onPick={(id) => navigate({ historyAction: id, historyStep: null })}
                         onReveal={(id) => { reveal = { id, nonce: (reveal?.nonce ?? 0) + 1 }; }} />
                 {/if}
-                <div class="grid grid-cols-[minmax(0,1fr)_8rem] gap-2 sm:grid-cols-[minmax(0,1fr)_9rem]">
-                    <Input type="search" aria-label="Search history" placeholder="Search history" bind:value={query} />
+                <div class="grid grid-cols-[minmax(0,1fr)_8rem] gap-2 sm:grid-cols-[minmax(0,1fr)_9.5rem]">
+                    <SearchField compact ariaLabel="Search history" placeholder="Search history" bind:value={query} />
                     <Select ariaLabel="Filter history by feature" value={view.feature || 'all'} options={featureOptions}
                         onValueChange={value => navigate({ historyFeature: value === 'all' ? null : value })} />
                 </div>

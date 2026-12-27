@@ -91,7 +91,7 @@
 
         {#if errorMessage}
             <div
-                class="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700"
+                class="rounded-xl bg-[var(--stor-negative-soft)] px-3 py-2 text-sm text-[var(--stor-negative)]"
                 role="alert"
             >
                 {errorMessage}

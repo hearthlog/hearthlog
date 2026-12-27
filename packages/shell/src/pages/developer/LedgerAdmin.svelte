@@ -7,7 +7,11 @@
     import CommandDrawer from "@hearthlog/ui/components/commands/CommandDrawer.svelte";
     import EmptyState from "@hearthlog/ui/components/EmptyState.svelte";
     import JsonViewer from "@hearthlog/ui/components/JsonViewer.svelte";
+    import Badge from "@hearthlog/ui/components/ui/Badge.svelte";
     import Button from "@hearthlog/ui/components/ui/Button.svelte";
+    import Field from "@hearthlog/ui/components/ui/Field.svelte";
+    import Input from "@hearthlog/ui/components/ui/Input.svelte";
+    import Notice from "@hearthlog/ui/components/ui/Notice.svelte";
     import {
         LedgerAdminClient,
         LedgerAdminError,
@@ -70,7 +74,9 @@
     let exportLoading = $state(false);
     let exportError = $state("");
 
-    const activeApps = $derived(apps.filter((app) => app.revokedAt === null).length);
+    const activeApps = $derived(
+        apps.filter((app) => app.revokedAt === null).length,
+    );
     const revokedApps = $derived(apps.length - activeApps);
     const drawerTitle = $derived(
         tokenResult ? "Save application token" : "Create Ledger application",
@@ -387,31 +393,45 @@
     function formatEventCount(value: number): string {
         return new Intl.NumberFormat().format(value);
     }
-
 </script>
 
-<section class="mt-4 lg:mt-6" data-testid="ledger-admin">
+<section class="min-w-0" data-testid="ledger-admin">
     {#if viewState === "loading"}
-        <div class="stor-panel px-5 py-14 text-center">
-            <div class="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-[var(--stor-border)] border-t-[var(--stor-accent)]"></div>
-            <p class="mt-4 text-sm font-medium text-stone-600">
+        <div class="px-5 py-16 text-center">
+            <svg
+                class="mx-auto h-7 w-7 animate-spin text-[var(--stor-accent)]"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+            >
+                <path
+                    d="M12 3a9 9 0 1 0 9 9"
+                    stroke="currentColor"
+                    stroke-width="2.5"
+                    stroke-linecap="round"
+                />
+            </svg>
+            <p class="mt-4 text-sm font-medium text-[var(--stor-muted-text)]">
                 Checking Ledger administrator access…
             </p>
         </div>
     {:else if viewState === "unauthorized"}
         <EmptyState
+            surface={false}
             icon={IconShieldLock}
             title="You don’t have Ledger administrator access"
             description="Ledger application data and administrator actions are limited to the configured administrator."
         />
     {:else if viewState === "unavailable"}
         <EmptyState
+            surface={false}
             icon={IconServerSecurity}
             title="Ledger admin is not configured"
             description="The Access verifier or server-side Ledger administrator credential is missing."
         />
     {:else if viewState === "error"}
         <EmptyState
+            surface={false}
             icon={IconServerSecurity}
             title="Ledger admin could not be loaded"
             description={pageError}
@@ -422,21 +442,23 @@
             </Button>
         </EmptyState>
     {:else}
-        <div class="space-y-4">
-            <div class="stor-panel p-[var(--stor-panel-padding)]">
+        <div class="min-w-0">
+            <header
+                class="p-[var(--stor-panel-padding)] shadow-[inset_0_-1px_0_var(--stor-hairline)]"
+            >
                 <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                     <div>
-                        <div class="flex items-center gap-2">
+                        <div class="flex items-center gap-2.5">
                             <IconServerSecurity class="h-5 w-5 text-[var(--stor-accent-strong)]" />
-                            <h2 class="text-lg font-semibold text-stone-950">
+                            <h2 class="text-base font-semibold text-[var(--stor-ink)]">
                                 Ledger applications
                             </h2>
                         </div>
                         <p class="mt-1 text-sm text-[var(--stor-muted-text)]">
-                            Signed in as <span class="font-medium text-stone-700">{session?.email}</span>
+                            Signed in as <span class="font-medium text-[var(--stor-ink)]">{session?.email}</span>
                         </p>
                     </div>
-                    <div class="flex gap-2">
+                    <div class="flex flex-wrap gap-2">
                         <Button
                             variant="secondary"
                             size="sm"
@@ -458,126 +480,161 @@
                 </div>
 
                 <div class="mt-4 grid grid-cols-3 gap-2">
-                    <div class="rounded-xl bg-[var(--stor-surface-muted)] px-3 py-2.5">
-                        <p class="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-[var(--stor-muted-text)]">Total</p>
-                        <p class="mt-1 text-lg font-semibold text-stone-900">{apps.length}</p>
+                    <div class="rounded-xl bg-[var(--stor-surface-muted)] px-3.5 py-2.5">
+                        <p class="stor-overline">Total</p>
+                        <p class="mt-1 text-lg font-semibold tabular-nums text-[var(--stor-ink)]">
+                            {apps.length}
+                        </p>
                     </div>
-                    <div class="rounded-xl bg-emerald-50 px-3 py-2.5">
-                        <p class="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-emerald-600">Active</p>
-                        <p class="mt-1 text-lg font-semibold text-emerald-900">{activeApps}</p>
+                    <div class="rounded-xl bg-[var(--stor-positive-soft)] px-3.5 py-2.5">
+                        <p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--stor-positive)]">
+                            Active
+                        </p>
+                        <p class="mt-1 text-lg font-semibold tabular-nums text-[var(--stor-positive)]">
+                            {activeApps}
+                        </p>
                     </div>
-                    <div class="rounded-xl bg-[var(--stor-surface-muted)] px-3 py-2.5">
-                        <p class="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-[var(--stor-muted-text)]">Revoked</p>
-                        <p class="mt-1 text-lg font-semibold text-stone-800">{revokedApps}</p>
+                    <div class="rounded-xl bg-[var(--stor-surface-muted)] px-3.5 py-2.5">
+                        <p class="stor-overline">Revoked</p>
+                        <p class="mt-1 text-lg font-semibold tabular-nums text-[var(--stor-ink)]">
+                            {revokedApps}
+                        </p>
                     </div>
                 </div>
-            </div>
+            </header>
 
             {#if pageError}
-                <div class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">
-                    {pageError}
+                <div class="px-[var(--stor-panel-padding)] pt-4">
+                    <Notice tone="negative" role="alert">
+                        {pageError}
+                    </Notice>
                 </div>
             {/if}
 
             {#if apps.length === 0}
-                <EmptyState
-                    icon={IconServerSecurity}
-                    title="No Ledger applications"
-                    description="Create the first application to receive its initial token."
-                >
-                    <Button onclick={openCreateDrawer}>
-                        <IconPlus class="h-4 w-4" />
-                        Create Ledger app
-                    </Button>
-                </EmptyState>
+                <div class="p-[var(--stor-panel-padding)]">
+                    <EmptyState
+                        surface={false}
+                        icon={IconServerSecurity}
+                        title="No Ledger applications"
+                        description="Create the first application to receive its initial token."
+                    >
+                        <Button onclick={openCreateDrawer}>
+                            <IconPlus class="h-4 w-4" />
+                            Create Ledger app
+                        </Button>
+                    </EmptyState>
+                </div>
             {:else}
-                <div class="stor-panel hidden overflow-hidden md:block" data-testid="ledger-admin-table">
-                    <div class="overflow-x-auto">
-                        <table class="w-full min-w-[58rem] text-left text-sm">
-                            <thead class="border-b border-[var(--stor-border)] bg-[var(--stor-surface-muted)] text-xs uppercase tracking-[0.08em] text-[var(--stor-muted-text)]">
-                                <tr>
-                                    <th class="px-4 py-3 font-semibold">Application</th>
-                                    <th class="px-4 py-3 font-semibold">Status</th>
-                                    <th class="px-4 py-3 font-semibold">Created</th>
-                                    <th class="px-4 py-3 font-semibold">Token issued</th>
-                                    <th class="px-4 py-3 text-right font-semibold">Actions</th>
+                <div class="hidden overflow-x-auto md:block" data-testid="ledger-admin-table">
+                    <table class="w-full min-w-[56rem] border-collapse text-left text-sm">
+                        <thead
+                            class="bg-[var(--stor-surface-muted)]/60 text-[11px] uppercase tracking-[0.08em] text-[var(--stor-muted-text)] shadow-[inset_0_-1px_0_var(--stor-hairline)]"
+                        >
+                            <tr>
+                                <th class="px-[var(--stor-panel-padding)] py-3 font-semibold">Application</th>
+                                <th class="px-4 py-3 font-semibold">Status</th>
+                                <th class="px-4 py-3 font-semibold">Created</th>
+                                <th class="px-4 py-3 font-semibold">Token issued</th>
+                                <th class="px-[var(--stor-panel-padding)] py-3 text-right font-semibold">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {#each apps as app (app.id)}
+                                <tr
+                                    class="shadow-[inset_0_-1px_0_var(--stor-hairline)] transition-colors last:shadow-none hover:bg-[var(--stor-surface-hover)]"
+                                >
+                                    <td class="px-[var(--stor-panel-padding)] py-3">
+                                        <p class="font-semibold text-[var(--stor-ink)]">{app.name}</p>
+                                        <code
+                                            class="mt-0.5 block max-w-64 truncate text-xs text-[var(--stor-muted-text)]"
+                                            title={app.id}>{app.id}</code
+                                        >
+                                    </td>
+                                    <td class="px-4 py-3">
+                                        <Badge variant={app.revokedAt ? "default" : "success"}>
+                                            {app.revokedAt ? "Revoked" : "Active"}
+                                        </Badge>
+                                    </td>
+                                    <td class="whitespace-nowrap px-4 py-3 tabular-nums text-[var(--stor-muted-text)]">
+                                        {formatDate(app.createdAt)}
+                                    </td>
+                                    <td class="whitespace-nowrap px-4 py-3 tabular-nums text-[var(--stor-muted-text)]">
+                                        {formatDate(app.activeTokenCreatedAt)}
+                                    </td>
+                                    <td class="px-[var(--stor-panel-padding)] py-3">
+                                        <div class="flex justify-end gap-1.5">
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                aria-label={`View logs and data for ${app.name}`}
+                                                onclick={() => void openDetailsDrawer(app)}
+                                                disabled={operationAppId !== null}
+                                            >
+                                                <IconDatabaseEye class="h-4 w-4" />
+                                                View
+                                            </Button>
+                                            <Button
+                                                variant="secondary"
+                                                size="sm"
+                                                aria-label={`Rotate token for ${app.name}`}
+                                                onclick={() => requestAction("rotate", app)}
+                                                disabled={app.revokedAt !== null || operationAppId !== null}
+                                            >
+                                                <IconKeyChange class="h-4 w-4" />
+                                                Rotate
+                                            </Button>
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                class="text-[var(--stor-negative)] hover:bg-[var(--stor-negative-soft)] hover:text-[var(--stor-negative)]"
+                                                aria-label={`Revoke ${app.name}`}
+                                                onclick={() => requestAction("revoke", app)}
+                                                disabled={app.revokedAt !== null || operationAppId !== null}
+                                            >
+                                                Revoke
+                                            </Button>
+                                        </div>
+                                    </td>
                                 </tr>
-                            </thead>
-                            <tbody class="divide-y divide-stone-100">
-                                {#each apps as app (app.id)}
-                                    <tr>
-                                        <td class="px-4 py-3">
-                                            <p class="font-semibold text-stone-900">{app.name}</p>
-                                            <code class="mt-0.5 block max-w-64 truncate text-xs text-[var(--stor-muted-text)]" title={app.id}>{app.id}</code>
-                                        </td>
-                                        <td class="px-4 py-3">
-                                            <span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold {app.revokedAt ? 'bg-[var(--stor-surface-muted)] text-stone-600' : 'bg-emerald-50 text-emerald-700'}">
-                                                {app.revokedAt ? "Revoked" : "Active"}
-                                            </span>
-                                        </td>
-                                        <td class="whitespace-nowrap px-4 py-3 text-stone-600">{formatDate(app.createdAt)}</td>
-                                        <td class="whitespace-nowrap px-4 py-3 text-stone-600">{formatDate(app.activeTokenCreatedAt)}</td>
-                                        <td class="px-4 py-3">
-                                            <div class="flex justify-end gap-2">
-                                                <Button
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    aria-label={`View logs and data for ${app.name}`}
-                                                    onclick={() => void openDetailsDrawer(app)}
-                                                    disabled={operationAppId !== null}
-                                                >
-                                                    <IconDatabaseEye class="h-4 w-4" />
-                                                    View
-                                                </Button>
-                                                <Button
-                                                    variant="secondary"
-                                                    size="sm"
-                                                    aria-label={`Rotate token for ${app.name}`}
-                                                    onclick={() => requestAction("rotate", app)}
-                                                    disabled={app.revokedAt !== null || operationAppId !== null}
-                                                >
-                                                    <IconKeyChange class="h-4 w-4" />
-                                                    Rotate
-                                                </Button>
-                                                <Button
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    class="text-red-700 hover:bg-red-50 hover:text-red-800"
-                                                    aria-label={`Revoke ${app.name}`}
-                                                    onclick={() => requestAction("revoke", app)}
-                                                    disabled={app.revokedAt !== null || operationAppId !== null}
-                                                >
-                                                    Revoke
-                                                </Button>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                {/each}
-                            </tbody>
-                        </table>
-                    </div>
+                            {/each}
+                        </tbody>
+                    </table>
                 </div>
 
-                <div class="space-y-3 md:hidden" data-testid="ledger-admin-cards">
+                <div class="md:hidden" data-testid="ledger-admin-cards">
                     {#each apps as app (app.id)}
-                        <article class="stor-panel p-4">
+                        <article
+                            class="p-4 shadow-[inset_0_-1px_0_var(--stor-hairline)] last:shadow-none"
+                        >
                             <div class="flex items-start justify-between gap-3">
                                 <div class="min-w-0">
-                                    <h3 class="truncate font-semibold text-stone-900">{app.name}</h3>
-                                    <code class="mt-1 block truncate text-xs text-[var(--stor-muted-text)]">{app.id}</code>
+                                    <h3 class="truncate font-semibold text-[var(--stor-ink)]">
+                                        {app.name}
+                                    </h3>
+                                    <code class="mt-1 block truncate text-xs text-[var(--stor-muted-text)]">
+                                        {app.id}
+                                    </code>
                                 </div>
-                                <span class="shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold {app.revokedAt ? 'bg-[var(--stor-surface-muted)] text-stone-600' : 'bg-emerald-50 text-emerald-700'}">
+                                <Badge
+                                    variant={app.revokedAt ? "default" : "success"}
+                                    class="shrink-0"
+                                >
                                     {app.revokedAt ? "Revoked" : "Active"}
-                                </span>
+                                </Badge>
                             </div>
                             <dl class="mt-4 grid grid-cols-2 gap-3 text-xs">
                                 <div>
                                     <dt class="text-[var(--stor-muted-text)]">Created</dt>
-                                    <dd class="mt-1 font-medium text-stone-700">{formatDate(app.createdAt)}</dd>
+                                    <dd class="mt-1 font-medium tabular-nums text-[var(--stor-ink)]">
+                                        {formatDate(app.createdAt)}
+                                    </dd>
                                 </div>
                                 <div>
                                     <dt class="text-[var(--stor-muted-text)]">Token issued</dt>
-                                    <dd class="mt-1 font-medium text-stone-700">{formatDate(app.activeTokenCreatedAt)}</dd>
+                                    <dd class="mt-1 font-medium tabular-nums text-[var(--stor-ink)]">
+                                        {formatDate(app.activeTokenCreatedAt)}
+                                    </dd>
                                 </div>
                             </dl>
                             <div class="mt-4 grid grid-cols-2 gap-2">
@@ -603,9 +660,8 @@
                                     Rotate
                                 </Button>
                                 <Button
-                                    variant="ghost"
+                                    variant="destructive"
                                     size="sm"
-                                    class="text-red-700 hover:bg-red-50 hover:text-red-800"
                                     aria-label={`Revoke ${app.name}`}
                                     onclick={() => requestAction("revoke", app)}
                                     disabled={app.revokedAt !== null || operationAppId !== null}
@@ -629,24 +685,21 @@
 >
     {#if tokenResult}
         <div class="space-y-5">
-            <div class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            <Notice tone="warning" role="note">
                 Save the token for <strong>{tokenResult.app.name}</strong> now. Closing this drawer permanently removes it from the UI.
-            </div>
-            <div>
-                <label for="ledger-one-time-token" class="text-sm font-semibold text-stone-700">
-                    One-time application token
-                </label>
+            </Notice>
+            <Field label="One-time application token" htmlFor="ledger-one-time-token">
                 <textarea
                     id="ledger-one-time-token"
                     data-testid="ledger-one-time-token"
                     readonly
                     rows="7"
                     value={tokenResult.token}
-                    class="mt-2 w-full resize-none rounded-xl border border-[var(--stor-field-border)] bg-white p-3 font-mono text-xs leading-5 text-stone-800 outline-none"
+                    class="stor-field-control w-full resize-none p-3 font-mono text-xs leading-5 text-[var(--stor-ink)]"
                 ></textarea>
-            </div>
+            </Field>
             {#if drawerError}
-                <p class="text-sm text-red-700" role="alert">{drawerError}</p>
+                <Notice tone="negative" role="alert">{drawerError}</Notice>
             {/if}
             <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                 <Button variant="secondary" onclick={closeDrawer}>Done</Button>
@@ -663,11 +716,8 @@
         </div>
     {:else}
         <form id={drawerFormId0} class="space-y-5" onsubmit={createApplication}>
-            <div>
-                <label for="ledger-app-name" class="text-sm font-semibold text-stone-700">
-                    Application name
-                </label>
-                <input
+            <Field label="Application name" htmlFor="ledger-app-name">
+                <Input
                     id="ledger-app-name"
                     name="name"
                     type="text"
@@ -675,35 +725,36 @@
                     bind:value={createName}
                     disabled={submitting || outcomeUnknown}
                     placeholder="e.g. reporting"
-                    class="mt-2 h-11 w-full rounded-xl border border-[var(--stor-field-border)] bg-white px-3 text-sm outline-none focus:border-[var(--stor-accent)] focus:ring-2 focus:ring-[var(--stor-accent-soft)] disabled:bg-[var(--stor-surface-muted)]"
                 />
-            </div>
+            </Field>
             {#if drawerError}
-                <div class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800" role="alert">
+                <Notice tone="negative" role="alert">
                     {drawerError}
-                </div>
+                </Notice>
             {/if}
-            </form>
-
+        </form>
     {/if}
-{#snippet footer()}
+    {#snippet footer()}
         {#if !tokenResult}
+            <Button
+                variant="secondary"
+                type="button"
+                onclick={outcomeUnknown ? recoverUnknownOutcome : closeDrawer}
+                disabled={submitting}
+            >
+                {outcomeUnknown ? "Close and refresh" : "Cancel"}
+            </Button>
+            {#if !outcomeUnknown}
                 <Button
-                    variant="secondary"
-                    type="button"
-                    onclick={outcomeUnknown ? recoverUnknownOutcome : closeDrawer}
-                    disabled={submitting}
+                    type="submit"
+                    form={drawerFormId0}
+                    disabled={!createName.trim() || submitting}
                 >
-                    {outcomeUnknown ? "Close and refresh" : "Cancel"}
+                    <IconPlus class="h-4 w-4" />
+                    {submitting ? "Creating…" : "Create app"}
                 </Button>
-                {#if !outcomeUnknown}
-                    <Button type="submit" form={drawerFormId0} disabled={!createName.trim() || submitting}>
-                        <IconPlus class="h-4 w-4" />
-                        {submitting ? "Creating…" : "Create app"}
-                    </Button>
-                {/if}
-
             {/if}
+        {/if}
     {/snippet}
 </CommandDrawer>
 
@@ -719,31 +770,44 @@
             <div class="rounded-xl bg-[var(--stor-surface-muted)] p-4">
                 <div class="flex items-start justify-between gap-3">
                     <div class="min-w-0">
-                        <p class="font-semibold text-stone-900">{detailsApp.name}</p>
-                        <code class="mt-1 block break-all text-xs text-[var(--stor-muted-text)]">{detailsApp.id}</code>
+                        <p class="font-semibold text-[var(--stor-ink)]">{detailsApp.name}</p>
+                        <code class="mt-1 block break-all text-xs text-[var(--stor-muted-text)]">
+                            {detailsApp.id}
+                        </code>
                     </div>
-                    <span class="shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold {detailsApp.revokedAt ? 'bg-stone-200 text-stone-600' : 'bg-emerald-100 text-emerald-700'}">
+                    <Badge
+                        variant={detailsApp.revokedAt ? "default" : "success"}
+                        class="shrink-0"
+                    >
                         {detailsApp.revokedAt ? "Revoked" : "Active"}
-                    </span>
+                    </Badge>
                 </div>
                 <dl class="mt-4 grid grid-cols-2 gap-3 text-xs">
                     <div>
                         <dt class="text-[var(--stor-muted-text)]">Created</dt>
-                        <dd class="mt-1 font-medium text-stone-700">{formatDate(detailsApp.createdAt)}</dd>
+                        <dd class="mt-1 font-medium tabular-nums text-[var(--stor-ink)]">
+                            {formatDate(detailsApp.createdAt)}
+                        </dd>
                     </div>
                     <div>
                         <dt class="text-[var(--stor-muted-text)]">Key issued</dt>
-                        <dd class="mt-1 font-medium text-stone-700">{formatDate(detailsApp.activeTokenCreatedAt)}</dd>
+                        <dd class="mt-1 font-medium tabular-nums text-[var(--stor-ink)]">
+                            {formatDate(detailsApp.activeTokenCreatedAt)}
+                        </dd>
                     </div>
                 </dl>
             </div>
 
-            <div class="rounded-xl border border-amber-200 bg-amber-50 p-4">
-                <p class="text-sm font-semibold text-amber-950">Application key</p>
-                <div class="mt-2 rounded-lg border border-amber-200 bg-white px-3 py-2 font-mono text-sm tracking-[0.1em] text-[var(--stor-muted-text)]">
+            <div class="rounded-xl bg-[var(--stor-warning-soft)] p-4">
+                <p class="text-sm font-semibold text-[var(--stor-warning)]">
+                    Application key
+                </p>
+                <div
+                    class="mt-2 rounded-lg bg-[var(--stor-surface)] px-3 py-2 font-mono text-sm tracking-[0.1em] text-[var(--stor-muted-text)]"
+                >
                     ••••••••••••••••
                 </div>
-                <p class="mt-2 text-xs leading-5 text-amber-900">
+                <p class="mt-2 text-xs leading-5 text-[var(--stor-ink)]">
                     Ledger shows a key only once when it is created or rotated. The current key cannot be recovered from this workspace.
                 </p>
                 {#if detailsApp.revokedAt === null}
@@ -762,9 +826,11 @@
             <div>
                 <div class="flex items-center justify-between gap-3">
                     <div>
-                        <h3 class="font-semibold text-stone-900">Logs</h3>
+                        <h3 class="font-semibold text-[var(--stor-ink)]">Logs</h3>
                         <p class="mt-0.5 text-xs text-[var(--stor-muted-text)]">
-                            {detailsLoading ? "Loading…" : `${detailsLogs.length} ${detailsLogs.length === 1 ? "log" : "logs"}`}
+                            {detailsLoading
+                                ? "Loading…"
+                                : `${detailsLogs.length} ${detailsLogs.length === 1 ? "log" : "logs"}`}
                         </p>
                     </div>
                     <Button
@@ -778,38 +844,50 @@
                 </div>
 
                 {#if detailsLoading}
-                    <div class="mt-3 rounded-xl bg-[var(--stor-surface-muted)] px-4 py-8 text-center text-sm text-[var(--stor-muted-text)]">
+                    <div
+                        class="mt-3 rounded-xl bg-[var(--stor-surface-muted)] px-4 py-8 text-center text-sm text-[var(--stor-muted-text)]"
+                    >
                         Loading application logs…
                     </div>
                 {:else if detailsError}
-                    <div class="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800" role="alert">
+                    <Notice tone="negative" role="alert" class="mt-3">
                         {detailsError}
-                    </div>
+                    </Notice>
                 {:else if detailsLogs.length === 0}
-                    <div class="mt-3 rounded-xl border border-dashed border-[var(--stor-field-border)] px-4 py-8 text-center text-sm text-[var(--stor-muted-text)]">
+                    <div
+                        class="mt-3 rounded-xl bg-[var(--stor-surface-muted)] px-4 py-8 text-center text-sm text-[var(--stor-muted-text)]"
+                    >
                         This application has no logs.
                     </div>
                 {:else}
                     <div class="mt-3 space-y-2" data-testid="ledger-app-logs">
                         {#each detailsLogs as log (log.id)}
-                            <article class="stor-panel p-3">
+                            <article class="rounded-xl bg-[var(--stor-surface-muted)] p-3.5">
                                 <div class="flex items-start justify-between gap-3">
                                     <div class="min-w-0">
-                                        <p class="truncate text-sm font-semibold text-stone-900">{log.name}</p>
-                                        <code class="mt-1 block break-all text-[11px] text-[var(--stor-muted-text)]">{log.id}</code>
+                                        <p class="truncate text-sm font-semibold text-[var(--stor-ink)]">
+                                            {log.name}
+                                        </p>
+                                        <code class="mt-1 block break-all text-[11px] text-[var(--stor-muted-text)]">
+                                            {log.id}
+                                        </code>
                                     </div>
-                                    <span class="shrink-0 rounded-lg bg-[var(--stor-surface-muted)] px-2 py-1 text-xs font-semibold text-stone-700">
+                                    <Badge class="shrink-0">
                                         {formatEventCount(log.headVersion)} {log.headVersion === 1 ? "event" : "events"}
-                                    </span>
+                                    </Badge>
                                 </div>
                                 <dl class="mt-3 grid grid-cols-2 gap-3 text-xs">
                                     <div>
                                         <dt class="text-[var(--stor-muted-text)]">Created</dt>
-                                        <dd class="mt-1 text-stone-700">{formatDate(log.createdAt)}</dd>
+                                        <dd class="mt-1 tabular-nums text-[var(--stor-ink)]">
+                                            {formatDate(log.createdAt)}
+                                        </dd>
                                     </div>
                                     <div>
                                         <dt class="text-[var(--stor-muted-text)]">Last updated</dt>
-                                        <dd class="mt-1 text-stone-700">{formatDate(log.lastUpdatedAt)}</dd>
+                                        <dd class="mt-1 tabular-nums text-[var(--stor-ink)]">
+                                            {formatDate(log.lastUpdatedAt)}
+                                        </dd>
                                     </div>
                                 </dl>
                             </article>
@@ -831,28 +909,43 @@
     <div data-testid="ledger-export-viewer">
         {#if exportLoading}
             <div class="rounded-xl bg-[var(--stor-surface-muted)] px-4 py-12 text-center">
-                <div class="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-[var(--stor-border)] border-t-[var(--stor-accent)]"></div>
-                <p class="mt-3 text-sm font-medium text-stone-600">
+                <svg
+                    class="mx-auto h-7 w-7 animate-spin text-[var(--stor-accent)]"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                >
+                    <path
+                        d="M12 3a9 9 0 1 0 9 9"
+                        stroke="currentColor"
+                        stroke-width="2.5"
+                        stroke-linecap="round"
+                    />
+                </svg>
+                <p class="mt-3 text-sm font-medium text-[var(--stor-muted-text)]">
                     Preparing JSON export…
                 </p>
             </div>
         {:else if exportError}
-            <div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800" role="alert">
-                <p>{exportError}</p>
-                {#if exportApp}
-                    <Button
-                        variant="secondary"
-                        size="sm"
-                        class="mt-3"
-                        onclick={() => void loadApplicationExport(exportApp!)}
-                    >
-                        <IconRefresh class="h-4 w-4" />
-                        Try again
-                    </Button>
-                {/if}
-            </div>
+            <Notice tone="negative" role="alert">
+                {exportError}
+                {#snippet action()}
+                    {#if exportApp}
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            onclick={() => void loadApplicationExport(exportApp!)}
+                        >
+                            <IconRefresh class="h-4 w-4" />
+                            Try again
+                        </Button>
+                    {/if}
+                {/snippet}
+            </Notice>
         {:else if exportValue}
-            <div class="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--stor-muted-text)]">
+            <div
+                class="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums text-[var(--stor-muted-text)]"
+            >
                 <span>
                     {exportValue.logs.length}
                     {exportValue.logs.length === 1 ? "log" : "logs"}

@@ -24,6 +24,13 @@ export { default as EmptyState } from '@hearthlog/ui/components/EmptyState.svelt
 export { default as Modal } from '@hearthlog/ui/components/Modal.svelte';
 export { default as MobilePageAction } from '@hearthlog/shell/components/layout/MobilePageAction.svelte';
 export { default as PhoneGlance } from '@hearthlog/shell/components/layout/PhoneGlance.svelte';
+export { default as HeaderGlance } from '@hearthlog/shell/components/layout/HeaderGlance.svelte';
+export { default as PageSheet } from '@hearthlog/ui/components/ui/PageSheet.svelte';
+export { default as SegmentedControl } from '@hearthlog/ui/components/ui/SegmentedControl.svelte';
+// @ts-expect-error tsc sees only a default export from a .svelte file
+export type { SegmentedOption } from '@hearthlog/ui/components/ui/SegmentedControl.svelte';
+export { default as SearchField } from '@hearthlog/ui/components/ui/SearchField.svelte';
+export { default as Notice } from '@hearthlog/ui/components/ui/Notice.svelte';
 export { default as DataPlaceholder } from '@hearthlog/ui/components/data/DataPlaceholder.svelte';
 export { default as CommandConfirmDialog } from '@hearthlog/ui/components/commands/CommandConfirmDialog.svelte';
 export { default as CommandDrawer } from '@hearthlog/ui/components/commands/CommandDrawer.svelte';

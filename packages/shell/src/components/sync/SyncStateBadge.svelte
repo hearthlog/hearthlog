@@ -8,8 +8,8 @@
 {#if state}
     <span
         class="shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-semibold {state === 'blocked'
-            ? 'bg-red-50 text-red-700'
-            : 'bg-amber-50 text-amber-700'}"
+            ? 'bg-[var(--stor-negative-soft)] text-[var(--stor-negative)]'
+            : 'bg-[var(--stor-warning-soft)] text-[var(--stor-warning)]'}"
         title={state === "blocked" ? "This local change needs attention" : "Waiting to sync"}
     >
         {state === "blocked" ? "Blocked" : "Pending"}
