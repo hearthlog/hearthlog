@@ -42,6 +42,7 @@
     import { initializeAppearance } from "@hearthlog/runtime/theme/appearance.svelte.js";
     import { rememberSection } from '@hearthlog/runtime/runtime/start-page.js';
     import { startWorkspaceClock } from '@hearthlog/runtime/runtime/clock.js';
+    import { startAppUpdates, updateOnPageChange } from '@hearthlog/runtime/pwa/app-update.svelte.js';
     import { startNativeShell } from '@hearthlog/runtime/native/shell.svelte.js';
     import { startWorkspaceSync } from './workspace-sync.js';
     import { switchLog } from './switch-log.js';
@@ -119,6 +120,7 @@
         openShortcuts: () => { shortcutsOpen = true; },
     }));
     onMount(() => startWorkspaceClock());
+    onMount(() => startAppUpdates());
     onMount(() => startNativeShell({ toggleSidebar: () => toggleSidebar() }));
 
     onMount(() => {
@@ -263,8 +265,10 @@
         beginNavigationTiming(navigation.type === "link" ? navigation.event.timeStamp : undefined);
     });
 
-    onNavigate(({ to, shallow }) => {
+    onNavigate(({ from, to, shallow }) => {
         if (shallow || !to) return;
+        // The page is reloading in the new version at this address; never finish the change in the old one.
+        if (from && updateOnPageChange(from.url, to.url)) return new Promise<never>(() => {});
         const start = performance.now();
         const metadata = measurementMetadata();
         return () => {

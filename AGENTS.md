@@ -174,6 +174,12 @@ Notes:
   Keep `NavigationPolicy` (`packages/native/swift/Shared/`) strict: the app's own origin loads, Access opens the
   sign-in window, everything else leaves the app. Generated files
   (`.apple-build/`) are never committed.
+- **App updates.** `packages/runtime/src/pwa/app-update.svelte.ts` notices a deployment and moves the open page to it: at
+  the next page change, or once the page is left alone (`update-policy.ts` has the rules). It must never cost the user
+  anything, so it waits for open dialogs, playing media, uploads, typed text and `beforeNavigate`/`beforeunload` guards. A
+  page with unsaved work that none of those shows needs a leave guard. The service worker keeps the replaced version's
+  hashed files (`previous-versions.ts`) for pages still running it. The Mac app only wakes the page to do this
+  (`background` event) and reports its Swift revision, so the sidebar can say when the app itself needs a rebuild.
 - **Secrets.** Never read, print, log, or commit `.env`, `.dev.vars`, or
   `.wrangler/` credential state. Use `.env.example` / `.dev.vars.example` to
   document variables. Worker secrets are write-only; they cannot be read back.

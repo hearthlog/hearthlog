@@ -18,6 +18,7 @@ import WebKit
 ///   STOR_DEV_NO_NOTIFICATIONS=1  do not schedule reminders (that asks for permission); log them instead
 ///   STOR_DEV_SETTLE       seconds to wait after the eval before the screenshot (default 0)
 ///   STOR_DEV_SCREENSHOT   write a PNG of the window, with its window controls and glass
+///   STOR_DEV_BACKGROUND   seconds between wake-ups of the page while another app is in front (default 600)
 ///   STOR_DEV_EXIT=1       quit afterwards
 @MainActor
 enum DevTools {

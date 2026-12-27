@@ -43,6 +43,8 @@ protocol StorWebHostDelegate: AnyObject {
 final class StorWebHost: NSObject {
     static let messageHandlerName = "stor"
     static let bridgeVersion = 1
+    /// Which shell code this build has, so the page can tell when the app needs a rebuild.
+    static let shellRevision = Bundle.main.object(forInfoDictionaryKey: "StorShellRevision") as? String ?? ""
 
     let site: SiteConfig
     let policy: NavigationPolicy
@@ -141,6 +143,25 @@ final class StorWebHost: NSObject {
         webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('stor-shell', { detail: \(json) }))", completionHandler: nil)
     }
 
+    /// Lets the page work while its window is covered, when WebKit otherwise stops its timers: the page runs until
+    /// every promise it hands to `waitUntil` settles. It uses this to move to a new version nobody is waiting for.
+    func runInBackground() {
+        webView.callAsyncJavaScript("""
+        const work = [];
+        window.dispatchEvent(new CustomEvent('stor-shell', { detail: { type: 'background', waitUntil: (promise) => work.push(promise) } }));
+        await Promise.allSettled(work);
+        """, arguments: [:], in: nil, in: .page) { [weak self] result in
+            // A page that reloaded itself ends the call early; the new one needs time to open before it is stopped too.
+            if case .failure = result { self?.keepAwake(for: 20) }
+        }
+    }
+
+    private func keepAwake(for seconds: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.webView.callAsyncJavaScript("await new Promise((resolve) => setTimeout(resolve, \(seconds * 1000)))", arguments: [:], in: nil, in: .page)
+        }
+    }
+
     func navigate(to path: String) {
         guard ShellMessage.isAppPath(path) else { return }
         dispatch(["type": "navigate", "path": path])
@@ -157,7 +178,7 @@ final class StorWebHost: NSObject {
         (() => {
             if (window.storShell) return;
             Object.defineProperty(window, 'storShell', {
-                value: Object.freeze({ kind: '\(kind.rawValue)', site: '\(site)', version: \(bridgeVersion)\(lights) }),
+                value: Object.freeze({ kind: '\(kind.rawValue)', site: '\(site)', version: \(bridgeVersion), revision: '\(shellRevision)'\(lights) }),
                 enumerable: false,
             });
         })();
