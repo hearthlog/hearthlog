@@ -632,3 +632,28 @@ html[data-time-direction="back"]::view-transition-new(stor-main) { animation: st
     html[data-density="compact"] .stor-data-rows tr:not([aria-hidden]) > td { height: 44px; padding-block: 4px; }
     html[data-density="compact"] .stor-panel { --stor-panel-padding: 16px; }
 }
+
+/* A matching activation owns the outline. Keep the dialog's layout and focus live. */
+html [data-stor-morph][data-stor-morph] {
+    transition: none !important;
+    transform: none !important;
+    opacity: 1;
+}
+html [data-stor-morph="pending"][data-stor-morph],
+html [data-stor-morph="closing"][data-stor-morph] { opacity: 0; }
+.stor-motion-layer {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: calc(var(--stor-layer-sheet-content) + 1);
+    pointer-events: none;
+    user-select: none;
+}
+.stor-motion-plus::before, .stor-motion-plus::after {
+    content: "";
+    position: absolute;
+    inset: 45% 12%;
+    background: currentColor;
+    border-radius: 2px;
+}
+.stor-motion-plus::after { transform: rotate(90deg); }

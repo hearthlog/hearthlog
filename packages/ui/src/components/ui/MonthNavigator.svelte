@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { surfaceMotion } from '../../utils/surface-motion.js';
     import { timeTravel } from '../../utils/time-travel.js';
     import { registerTimeNavigation } from '../../state/time-navigation.js';
     import { Dialog, Popover } from 'bits-ui';
@@ -86,7 +87,7 @@
 </script>
 
 {#snippet pickerContent()}
-    <div data-month-picker>
+    <div data-month-picker {@attach surfaceMotion}>
         <div class="flex items-center justify-between gap-3">
             <button
                 type="button"
@@ -151,7 +152,7 @@
     <div class="col-start-2 row-start-1 min-w-0 text-center {phoneArrows ? '' : 'max-sm:text-left'} {compact ? 'sm:col-start-2 sm:text-center' : 'sm:col-start-1 sm:text-left'} sm:flex sm:items-baseline sm:gap-2.5">
         <h2 class="stor-serif-title text-lg text-[var(--stor-ink)] sm:text-[22px]">
             <Popover.Root open={desktopOpen} onOpenChange={(open) => setOpen('desktop', open)}>
-                <Popover.Trigger
+                <Popover.Trigger data-motion-picker
                     class="hidden min-h-11 max-w-full items-center gap-1.5 rounded-xl px-1 text-left transition hover:bg-[var(--stor-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] sm:inline-flex"
                     aria-label={`Choose month, ${monthLabel}`}
                     aria-expanded={desktopOpen}
@@ -165,7 +166,7 @@
             </Popover.Root>
 
             <Dialog.Root open={mobileOpen} onOpenChange={(open) => setOpen('mobile', open)}>
-                <Dialog.Trigger
+                <Dialog.Trigger data-motion-picker
                     class="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-xl px-1 transition hover:bg-[var(--stor-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] sm:hidden"
                     aria-label={`Choose month, ${monthLabel}`}
                     aria-expanded={mobileOpen}

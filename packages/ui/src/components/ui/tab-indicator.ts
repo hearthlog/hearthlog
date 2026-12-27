@@ -1,3 +1,5 @@
+import { motionAllowed, pillMotion } from '../../utils/motion.js';
+
 const SELECTED_TAB =
     '[data-state="active"], [aria-selected="true"], [aria-current="page"], [aria-current="true"], [aria-pressed="true"], [data-checked="true"]';
 
@@ -19,6 +21,8 @@ export function tabIndicator(list: HTMLElement): () => void {
     pill.setAttribute('role', 'presentation');
     list.insertBefore(pill, list.firstChild);
 
+    let active: HTMLElement | null = null;
+    let travel: Animation | undefined;
     let frame = 0;
     let destroyed = false;
 
@@ -44,6 +48,16 @@ export function tabIndicator(list: HTMLElement): () => void {
             h = selectedRect.height;
         }
         if (w === 0 || h === 0) return false;
+        if (active && selected !== active && motionAllowed() && pill.offsetWidth && list.classList.contains('stor-tabs-sliding')) {
+            const old = pill.getBoundingClientRect(), parent = list.getBoundingClientRect();
+            travel?.cancel();
+            travel = pillMotion(pill, {
+                x: old.left - parent.left + list.scrollLeft - list.clientLeft,
+                y: old.top - parent.top + list.scrollTop - list.clientTop - y,
+                width: old.width, height: old.height,
+            }, { x, y: 0, width: w, height: h });
+        }
+        active = selected;
         pill.style.setProperty('--stor-tab-x', `${x}px`);
         pill.style.setProperty('--stor-tab-y', `${y}px`);
         pill.style.setProperty('--stor-tab-w', `${w}px`);
@@ -100,6 +114,7 @@ export function tabIndicator(list: HTMLElement): () => void {
 
     return () => {
         destroyed = true;
+        travel?.cancel();
         cancelAnimationFrame(frame);
         sizes.disconnect();
         mutations.disconnect();

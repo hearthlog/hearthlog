@@ -1,3 +1,5 @@
+import { motionAllowed, pillMotion } from '@hearthlog/ui/utils/motion.js';
+
 const SELECTED = 'a[data-nav-link][aria-current="page"]';
 
 /** Smoothing constant: the pill covers 95% of the distance in about 240 ms, the same as `--stor-tab-motion` (`--stor-dur-3`). */
@@ -44,6 +46,8 @@ export function navIndicator(nav: HTMLElement): () => void {
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let shown: Box | null = null;
+    let active: HTMLElement | null = null;
+    let travel: Animation | undefined;
     let frame = 0;
     let previous = 0;
     let followUntil = 0;
@@ -65,7 +69,17 @@ export function navIndicator(nav: HTMLElement): () => void {
             return;
         }
         const target = boxIn(selected, nav);
-        if (!shown || reducedMotion.matches) {
+        const root = document.documentElement;
+        if (motionAllowed() && shown && active !== selected && !root.hasAttribute('data-sidebar-folding')) {
+            const rect = pill.getBoundingClientRect(), parent = nav.getBoundingClientRect();
+            travel?.cancel();
+            travel = pillMotion(pill, {
+                x: rect.x - parent.x + nav.scrollLeft, y: rect.y - parent.y + nav.scrollTop,
+                width: rect.width, height: rect.height,
+            }, { ...target, width: target.w, height: target.h }, true);
+        }
+        active = selected;
+        if (!shown || reducedMotion.matches || motionAllowed() || root.hasAttribute('data-sidebar-resizing')) {
             shown = target;
         } else {
             const k = 1 - Math.exp(-Math.min(48, now - previous) / TIME_CONSTANT_MS);
@@ -82,7 +96,7 @@ export function navIndicator(nav: HTMLElement): () => void {
         const distance =
             Math.abs(target.x - shown.x) + Math.abs(target.y - shown.y) +
             Math.abs(target.w - shown.w) + Math.abs(target.h - shown.h);
-        if (distance > 0.5 || now < followUntil) {
+        if (distance > 0.5 || (!motionAllowed() && now < followUntil)) {
             frame = requestAnimationFrame(step);
         } else {
             shown = target;
@@ -114,6 +128,7 @@ export function navIndicator(nav: HTMLElement): () => void {
 
     return () => {
         destroyed = true;
+        travel?.cancel();
         cancelAnimationFrame(frame);
         mutations.disconnect();
         resizes.disconnect();

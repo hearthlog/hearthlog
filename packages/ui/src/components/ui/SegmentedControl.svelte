@@ -24,7 +24,7 @@
         label,
         onChange,
         size = 'md',
-        sliding = false,
+        sliding,
         class: className = '',
     }: {
         options: readonly SegmentedOption<T>[];
@@ -37,6 +37,10 @@
         sliding?: boolean;
         class?: string;
     } = $props();
+
+    function attachIndicator(node: HTMLElement) {
+        if (sliding ?? document.documentElement.hasAttribute('data-stor-motion')) return tabIndicator(node);
+    }
 
     const isLinks = $derived(options.some((option) => option.href !== undefined));
 
@@ -63,9 +67,8 @@
         class={cn('stor-seg', size === 'sm' && 'stor-seg-sm', className)}
         aria-label={label}
         onkeydown={moveFocus}
-        use:tabIndicator={{ enabled: sliding, active: '[aria-current="page"]' }}
+        {@attach attachIndicator}
     >
-        {#if sliding}<span class="stor-tab-indicator" aria-hidden="true"></span>{/if}
         {#each options as option (option.value)}
             {@const active = value === option.value}
             <a
@@ -91,9 +94,8 @@
         role="group"
         aria-label={label}
         onkeydown={moveFocus}
-        use:tabIndicator={{ enabled: sliding, active: '[aria-pressed="true"]' }}
+        {@attach attachIndicator}
     >
-        {#if sliding}<span class="stor-tab-indicator" aria-hidden="true"></span>{/if}
         {#each options as option (option.value)}
             {@const active = value === option.value}
             <button
