@@ -27,8 +27,9 @@ test('every @hearthlog package and every module is found, direct or transitive, 
         const calc = install('calc', '@hearthlog/module-calc', { dependencies: { 'date-fns': '*' }, peerDependencies: { '@hearthlog/czech': '*' } }, true);
         link(czech, '@hearthlog/czech', store('calc'));
         link(install('date-fns', 'date-fns', {}), 'date-fns', store('calc'));
-        const notes = install('notes', '@acme/module-notes', { dependencies: { '@acme/helpers': '*' } }, true);
+        const notes = install('notes', '@acme/module-notes', { dependencies: { '@acme/helpers': '*', '@acme/scenery': '*' } }, true);
         link(install('helpers', '@acme/helpers', {}), '@acme/helpers', store('notes'));
+        link(install('scenery', '@acme/scenery', { hearthlog: { source: true } }), '@acme/scenery', store('notes'));
         const svelte = install('svelte', 'svelte', {});
 
         writeFileSync(join(root, 'package.json'), JSON.stringify({
@@ -39,7 +40,7 @@ test('every @hearthlog package and every module is found, direct or transitive, 
         link(notes, '@acme/module-notes', join(root, 'node_modules'));
         link(svelte, 'svelte', join(root, 'node_modules'));
 
-        assert.deepEqual(sourcePackages(root), ['@acme/module-notes', '@hearthlog/czech', '@hearthlog/module-calc']);
+        assert.deepEqual(sourcePackages(root), ['@acme/module-notes', '@acme/scenery', '@hearthlog/czech', '@hearthlog/module-calc']);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

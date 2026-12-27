@@ -50,6 +50,13 @@ export function platformRangeProblems(manifest: { name?: string; peerDependencie
     return problems;
 }
 
+/** The `.npmrc` line for a module published to a registry of its own: it may depend on other packages of its scope there. */
+export function scopedRegistry(manifest: { name?: string; publishConfig?: { registry?: string } }): string | undefined {
+    const scope = /^(@[^/]+)\//.exec(manifest.name ?? "")?.[1];
+    const registry = manifest.publishConfig?.registry;
+    return scope && scope !== "@hearthlog" && registry ? `${scope}:registry=${registry}` : undefined;
+}
+
 /** Writes the site into `work` and returns the module's package name. */
 export function assembleCheckSite(options: Required<Pick<CheckModuleOptions, "directory" | "work">> & Pick<CheckModuleOptions, "overrides">): string {
     const directory = resolve(options.directory);
@@ -80,6 +87,8 @@ export function assembleCheckSite(options: Required<Pick<CheckModuleOptions, "di
         settings[binding.setting] ??= moduleSettingPlaceholder({ format: "worker-name" });
     }
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const registry = scopedRegistry(JSON.parse(readFileSync(join(directory, "package.json"), "utf8")));
+    if (registry) appendFileSync(join(options.work, ".npmrc"), `${registry}\n`);
     const manifestPath = join(options.work, "package.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { dependencies: Record<string, string> };
     manifest.dependencies[name] = `file:${directory}`;
