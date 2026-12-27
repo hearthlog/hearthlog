@@ -58,18 +58,20 @@
 
 <label class="mt-2 flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-[10px] px-1.5 text-sm font-medium text-[var(--stor-ink)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[var(--stor-focus)]">
     <span>Compact tables</span>
-    <input
-        type="checkbox"
-        class="sr-only"
-        checked={dense}
-        onchange={(event) => changeDensity(event.currentTarget.checked)}
-    />
-    <span
-        class="relative h-6 w-10 shrink-0 rounded-full transition-colors duration-[var(--stor-dur-2)] {dense ? 'bg-[var(--stor-action)]' : 'bg-[var(--stor-surface-well)] shadow-[inset_0_0_0_1.5px_var(--stor-field-line)]'}"
-        aria-hidden="true"
-    >
+    <span class="relative inline-flex h-6 w-10 shrink-0 items-center">
+        <input
+            type="checkbox"
+            class="absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0"
+            checked={dense}
+            onchange={(event) => changeDensity(event.currentTarget.checked)}
+        />
         <span
-            class="absolute top-[3px] h-[18px] w-[18px] rounded-full shadow-[0_1px_2px_rgb(0_0_0/.2)] transition-[left] duration-[var(--stor-dur-2)] {dense ? 'left-[19px] bg-[var(--stor-action-text)]' : 'left-[3px] bg-[var(--stor-surface-raised)]'}"
-        ></span>
+            class="pointer-events-none relative h-6 w-10 rounded-full transition-colors duration-[var(--stor-dur-2)] {dense ? 'bg-[var(--stor-action)]' : 'bg-[var(--stor-surface-well)] shadow-[inset_0_0_0_1.5px_var(--stor-field-line)]'}"
+            aria-hidden="true"
+        >
+            <span
+                class="absolute top-[3px] h-[18px] w-[18px] rounded-full shadow-[0_1px_2px_rgb(0_0_0/.2)] transition-[left] duration-[var(--stor-dur-2)] {dense ? 'left-[19px] bg-[var(--stor-action-text)]' : 'left-[3px] bg-[var(--stor-surface-raised)]'}"
+            ></span>
+        </span>
     </span>
 </label>
