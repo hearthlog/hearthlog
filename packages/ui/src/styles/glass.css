@@ -1,5 +1,5 @@
 /*
- * Glass: only for chrome that content scrolls under (a stuck page header, the calendar's weekday row, the phone
+ * Glass: only for chrome that content scrolls under (a stuck page header, the phone
  * header, tab bar and page action). Cards, rows, tables, forms and dialogs stay solid. Tokens come from
  * `glassVariables()` in packages/contracts/src/tenant/theme.ts.
  *
