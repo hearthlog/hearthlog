@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { animate, motion, motionAllowed } from '@hearthlog/ui/utils/motion.js';
     const drawerId = $props.id();
     const drawerFormId0 = drawerId + "-0";
 
@@ -396,7 +397,31 @@
     });
 
     function selectDay(dayKey: string): void {
+        const day = (key: string) => document.querySelector<HTMLElement>(`[data-calendar-day="${key}"] .stor-calendar-date`);
+        const opening = phone.current && !peekOpen;
+        const before = motionAllowed() ? day(opening ? dayKey : selectedDate || '')?.getBoundingClientRect() : undefined;
         selectedDate = dayKey;
+        if (before) void tick().then(() => {
+            if (!motionAllowed() || selectedDate !== dayKey) return;
+            const target = opening ? document.querySelector<HTMLElement>('[data-peek-date]') : day(dayKey);
+            if (!target) return;
+            const after = target.getBoundingClientRect();
+            if (opening) {
+                animate(target, [
+                    { translate: `${before.x - after.x}px ${before.y - after.y}px` }, { translate: '0 0' },
+                ], motion.picker);
+            } else {
+                const dot = document.createElement('span');
+                dot.className = 'stor-motion-layer rounded-full bg-[var(--stor-action)]';
+                dot.setAttribute('aria-hidden', 'true');
+                Object.assign(dot.style, { width: after.width + 'px', height: after.height + 'px' });
+                document.body.appendChild(dot);
+                animate(dot, [
+                    { translate: `${before.x}px ${before.y}px`, opacity: .8 },
+                    { translate: `${after.x}px ${after.y}px`, opacity: 0 },
+                ], motion.pill, () => dot.remove());
+            }
+        });
         if (phone.current) {
             peekOpen = true;
             void tick().then(() => revealDay(dayKey));
@@ -412,7 +437,7 @@
         const card = document.querySelector<HTMLElement>("[data-calendar-peek]");
         if (!cell || !scroller || !card) return;
         const overlap = cell.getBoundingClientRect().bottom - card.getBoundingClientRect().top + 8;
-        if (overlap > 0) scroller.scrollBy({ top: overlap, behavior: "smooth" });
+        if (overlap > 0) scroller.scrollBy({ top: overlap, behavior: motionAllowed() ? "smooth" : "instant" });
     }
 
     /** The next pinned event, for the phone top bar. */
@@ -966,7 +991,7 @@
             >
                 <button
                     type="button"
-                    onclick={() => selectDay(dayKey)}
+                    onclick={(event) => { event.stopPropagation(); selectDay(dayKey); }}
                     aria-label={`${formatDay(info.date, "EEEE d MMMM yyyy")}${today ? ", today" : ""}${selected ? ", selected" : ""}${hasItems ? `, ${cellItems.length + cellRanges.length} items` : ", no events"}`}
                     aria-pressed={selected}
                     class="stor-calendar-select flex w-full items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)]"
@@ -1179,14 +1204,15 @@
 {#if peekOpen && phone.current && selectedDate}
     <!-- The day's agenda above the dock; the grid stays live above it, so another day switches it. -->
     <section
-        class="stor-sheet fixed inset-x-2.5 bottom-[calc(var(--stor-mobile-bottom-inset)+var(--stor-mobile-nav-height)+8px)] z-40 flex max-h-[42dvh] flex-col overflow-hidden rounded-[22px] md:hidden"
+        class="stor-sheet fixed inset-x-2.5 bottom-[calc(var(--stor-mobile-bottom-inset)+var(--stor-mobile-nav-height)+8px)] z-40 flex max-h-[42dvh] flex-col rounded-[22px] md:hidden"
         aria-label={selectedDateLabel}
         aria-live="polite"
         data-calendar-peek
     >
         <header class="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3">
+            <span data-peek-date class="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--stor-action)] text-sm font-medium text-[var(--stor-action-text)]">{Number(selectedDate.slice(-2))}</span>
             <div class="min-w-0 flex-1">
-                <h2 class="stor-serif-title truncate text-[19px] text-[var(--stor-ink)]">{formatDay(new Date(`${selectedDate}T12:00:00`), "EEEE d MMMM")}</h2>
+                <h2 class="stor-serif-title truncate text-[19px] text-[var(--stor-ink)]">{formatDay(new Date(`${selectedDate}T12:00:00`), "EEEE MMMM")}</h2>
                 <p class="truncate text-xs text-[var(--stor-muted-text)]">{selectedDaySummary}</p>
             </div>
             <CommandOnly>

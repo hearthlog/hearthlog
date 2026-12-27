@@ -2,6 +2,10 @@
     import { onMount, tick, untrack } from "svelte";
     import { MediaQuery } from "svelte/reactivity";
     import { page } from "$app/state";
+    import { arrive, cancelArrival, headerText } from '../../components/layout/page-motion.js';
+    import { foldSidebar, stopFold } from '../../components/layout/sidebar-motion.js';
+    import { stopMotion } from '@hearthlog/ui/utils/motion.js';
+    import { trackOrigins } from '@hearthlog/ui/utils/surface-motion.js';
     import { goto, beforeNavigate, onNavigate } from "$app/navigation";
     import { installShortcuts } from "@hearthlog/shell/components/layout/shortcuts.js";
     import { eventLogFilename } from "@hearthlog/runtime/store/event-log.svelte.js";
@@ -110,6 +114,29 @@
     // `startup` is the host's composed module list and never changes for a running page.
     // svelte-ignore state_referenced_locally
     attention.configure([...(isFeatureEnabled("calendar") ? [calendarAttention] : []), ...startup.attentionContributions]);
+
+    // Private sections keep their own transitions, including portalled overlays.
+    $effect.pre(() => {
+        const enabled = !featureForPath(page.url.pathname)?.page?.nsfw;
+        document.documentElement.toggleAttribute('data-stor-motion', enabled);
+        if (!enabled) { cancelArrival(); stopFold(); stopMotion(); }
+    });
+    onMount(() => {
+        const preference = matchMedia('(prefers-reduced-motion: reduce)');
+        const stop = () => { cancelArrival(); stopFold(); stopMotion(); };
+        const release = trackOrigins();
+        preference.addEventListener('change', stop);
+        window.addEventListener('resize', stopFold);
+        document.addEventListener('pointerdown', cancelArrival, true);
+        return () => {
+            stop();
+            release();
+            preference.removeEventListener('change', stop);
+            window.removeEventListener('resize', stopFold);
+            document.removeEventListener('pointerdown', cancelArrival, true);
+            document.documentElement.removeAttribute('data-stor-motion');
+        };
+    });
 
     onMount(() => initializeAppearance(tenant.id));
 
@@ -265,16 +292,33 @@
         beginNavigationTiming(navigation.type === "link" ? navigation.event.timeStamp : undefined);
     });
 
+    let redirectedFrom: string | undefined;
     onNavigate(({ from, to, shallow }) => {
         if (shallow || !to) return;
         // The page is reloading in the new version at this address; never finish the change in the old one.
         if (from && updateOnPageChange(from.url, to.url)) return new Promise<never>(() => {});
+        const resolving = MODULE_ROUTES.find(route => route.resolvesTo && route.path === from?.url.pathname);
+        const origin = resolving && matchesPattern(resolving.resolvesTo!, to.url.pathname)
+            ? redirectedFrom : from?.url.pathname;
+        const previous = origin && featureForPath(origin);
+        const next = featureForPath(to.url.pathname);
+        const redirect = MODULE_ROUTES.some(route => route.resolvesTo && route.path === to.url.pathname);
+        redirectedFrom = redirect ? origin : undefined;
+        // A module landing page can group several features without having an ID of its own.
+        const change = origin && origin !== '/' && !redirect && !next?.page?.nsfw && !(previous && previous.page?.nsfw)
+            && origin.split('/')[1] !== to.url.pathname.split('/')[1];
+        const order = (path: string) => [...document.querySelectorAll<HTMLAnchorElement>('[data-nav-link]')]
+            .findIndex(link => link.pathname.split('/')[1] === path.split('/')[1]);
+        const direction = change && order(origin) > order(to.url.pathname) ? -1 : 1;
+        const header = change ? headerText() : [];
         const start = performance.now();
         const metadata = measurementMetadata();
         return () => {
             recordTiming("ui", "routeTransition", performance.now() - start, {
                 ...metadata, baselineMetric: "routeTransition", route: to.url.pathname, kind: "navigation",
             });
+            if (change) arrive(direction, header);
+            else cancelArrival();
         };
     });
 
@@ -337,13 +381,15 @@
     });
 
     function toggleSidebar(): void {
-        sidebarChoice = !sidebarCollapsed;
-        try { localStorage.setItem("stor:sidebar-collapsed", String(sidebarChoice)); }
+        const next = !sidebarCollapsed;
+        void foldSidebar(next, () => { sidebarChoice = next; });
+        try { localStorage.setItem("stor:sidebar-collapsed", String(next)); }
         catch { /* The current session still keeps the preference. */ }
     }
 
     // Dragging the edge previews live and saves on release; folding saves the same choice as the toggle.
     function resizeSidebar(width: number, folded: boolean, final: boolean): void {
+        stopFold();
         sidebarWidth = width;
         sidebarChoice = folded;
         if (!final) return;

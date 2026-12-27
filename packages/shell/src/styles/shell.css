@@ -182,7 +182,20 @@ body:has([data-stor-drawer]) .stor-mobile-fab { visibility: hidden; }
 
 @media (max-width: 767px) {
     /* While its list moves, the page action shrinks to its icon; it is an overlay, so nothing resizes. */
-    .stor-mobile-action[data-moving] .stor-action-label { display: none; }
+    html:not([data-stor-motion]) .stor-mobile-action[data-moving] .stor-action-label { display: none; }
+    html[data-stor-motion] .stor-mobile-action[data-layout="pill"] > button:has(.stor-action-label) {
+        flex-direction: row-reverse;
+        padding-inline-end: 12px;
+        transition: padding-inline var(--stor-dur-2) var(--stor-ease-out), gap var(--stor-dur-2) var(--stor-ease-out);
+    }
+    html[data-stor-motion] .stor-mobile-action[data-layout="pill"] .stor-action-label {
+        white-space: nowrap;
+        overflow: hidden;
+        max-width: var(--stor-label-size, 16rem);
+        transition: max-width var(--stor-dur-2) var(--stor-ease-out), opacity var(--stor-dur-1) ease;
+    }
+    html[data-stor-motion] .stor-mobile-action[data-layout="pill"][data-moving] > button:has(.stor-action-label) { gap: 0; min-width: 44px; }
+    html[data-stor-motion] .stor-mobile-action[data-layout="pill"][data-moving] .stor-action-label { max-width: 0; opacity: 0; }
     .stor-mobile-action[data-moving] > button { padding-inline: 12px; }
 }
 
@@ -343,6 +356,17 @@ html[data-stor-shell="ios"] [data-stor-main] { padding-top: var(--stor-mobile-he
 
 html[data-sidebar-resizing], html[data-sidebar-resizing] * { cursor: col-resize !important; user-select: none; }
 
+html[data-sidebar-folding] [data-testid="desktop-sidebar"], html[data-sidebar-folding] [data-stor-root] { transition: none !important; }
+html[data-sidebar-folding] [data-testid="desktop-sidebar"] { overflow: clip; }
+html[data-sidebar-folding] [data-testid="desktop-sidebar"] nav { overflow: visible; }
+html[data-sidebar-folding] [data-nav-label] { overflow: visible; }
+html[data-sidebar-folding] [aria-keyshortcuts="["] { transition: none; }
+html[data-stor-motion] .stor-tabs-ready .stor-tab-indicator { transition: none; }
+@property --stor-tile-radius { syntax: '<length>'; inherits: true; initial-value: 8px; }
+.stor-arrival-light {
+    position: fixed; pointer-events: none; z-index: var(--stor-layer-sticky);
+    background: radial-gradient(ellipse 75% 62% at 0 var(--arrival-y), color-mix(in srgb, var(--stor-accent) 10%, transparent), transparent 91%);
+}
 html[data-sidebar-resizing] [data-testid="desktop-sidebar"], html[data-sidebar-resizing] [data-stor-root] { transition: none !important; }
 
 @media (prefers-reduced-motion: reduce) { .stor-sidebar-handle::after { transition: none; } }

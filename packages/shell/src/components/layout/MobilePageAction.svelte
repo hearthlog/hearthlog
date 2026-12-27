@@ -19,6 +19,23 @@
 		layout?: 'pill' | 'bar';
 	} = $props();
 
+	// Use the rendered label width so even a short action folds over the full duration.
+	function measureLabel(node: HTMLElement) {
+		const label = node.querySelector<HTMLElement>('.stor-action-label');
+		if (!label || !document.documentElement.hasAttribute('data-stor-motion')) return;
+		const measure = () => {
+			if (label.scrollWidth) label.style.setProperty('--stor-label-size', label.scrollWidth + 'px');
+		};
+		const changes = new MutationObserver(measure);
+		changes.observe(label, { childList: true, subtree: true, characterData: true });
+		measure();
+		window.addEventListener('resize', measure);
+		return () => {
+			window.removeEventListener('resize', measure);
+			changes.disconnect();
+		};
+	}
+
 	const isHidden = $derived(hidden || (hideWhenModalOpen && isModalOpen));
 
 	// Any scroll (the page or its list) shrinks a pill with a `.stor-action-label` to its icon until it rests.
@@ -40,7 +57,7 @@
 
 {#if !isHidden}
 	<CommandOnly>
-		<div class="stor-mobile-action lg:hidden" data-layout={layout} data-moving={moving ? '' : undefined}>
+		<div {@attach measureLabel} class="stor-mobile-action lg:hidden" data-layout={layout} data-moving={moving ? '' : undefined}>
 			{@render children()}
 		</div>
 	</CommandOnly>
