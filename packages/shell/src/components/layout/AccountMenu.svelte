@@ -5,7 +5,6 @@
     import { beginAccessLogout } from '@hearthlog/runtime/access/session.js';
     import Tooltip from '@hearthlog/ui/components/ui/Tooltip.svelte';
     import AppearanceOptions from './AppearanceOptions.svelte';
-    import IconDots from '~icons/mdi/dots-vertical';
     import IconKeyboard from '~icons/mdi/keyboard-outline';
     import IconLogout from '~icons/mdi/logout';
 
@@ -50,27 +49,18 @@
 {#snippet accountTrigger(tip: Record<string, unknown> = {})}
     <Popover.Trigger
         {...tip}
-        class="group flex items-center rounded-xl text-left transition hover:bg-[var(--stor-nav-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] {collapsed ? 'mx-auto h-11 w-11 justify-center' : 'w-full gap-2.5 p-1.5'}"
+        class="group flex items-center rounded-xl text-left transition hover:bg-[var(--stor-nav-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] h-11 w-11 shrink-0 justify-center {collapsed ? 'mx-auto' : ''}"
         aria-label={`Account and settings, ${userEmail}`}
         data-testid={collapsed ? 'account-menu-collapsed' : 'account-menu'}
     >
         <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--stor-ink)_8%,transparent)] text-xs font-bold text-[var(--stor-ink)]" aria-hidden="true">{initial}</span>
-        {#if !collapsed}
-            <span class="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--stor-ink)]">{userEmail}</span>
-            <IconDots class="h-4 w-4 shrink-0 text-[var(--stor-muted-text)]" />
-        {/if}
     </Popover.Trigger>
 {/snippet}
 
 <Popover.Root bind:open>
-    {#if collapsed}
-        <!-- The rail has no label, so the avatar names itself in a tooltip. -->
-        <Tooltip content={`${userEmail} · Settings and appearance`} side="right" delayDuration={150}>
-            {#snippet trigger({ props })}{@render accountTrigger(props)}{/snippet}
-        </Tooltip>
-    {:else}
-        {@render accountTrigger()}
-    {/if}
+    <Tooltip content={`${userEmail} · Settings and appearance`} side={collapsed ? 'right' : 'top'} delayDuration={150}>
+        {#snippet trigger({ props })}{@render accountTrigger(props)}{/snippet}
+    </Tooltip>
     <Popover.Portal>
         <Popover.Content
             side={collapsed ? 'right' : 'top'}
