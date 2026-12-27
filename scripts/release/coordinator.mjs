@@ -207,11 +207,11 @@ export class Coordinator {
             rmSync(destination, { recursive: true, force: true });
             mkdirSync(destination, { recursive: true });
             const path = join(destination, 'receipt.json');
-            // The deploy job prints its receipt as one log line; older tenant workflows upload it as an artifact.
+            // The deploy job prints its receipt as one base64 log line (Actions masks braces); older tenant workflows upload it as an artifact.
             const log = await this.output('gh', ['run', 'view', String(workflow.databaseId), '--repo', repo, '--log'], this.directory);
-            const printed = [...log.matchAll(/HEARTHLOG_RECEIPT (\{.*\})\s*$/gm)];
+            const printed = [...log.matchAll(/HEARTHLOG_RECEIPT ([A-Za-z0-9+/]+=*)\s*$/gm)];
             if (printed.length > 1) throw new Error(`Expected one deployment receipt in the log of run ${workflow.databaseId}`);
-            if (printed.length) writeJson(path, JSON.parse(printed[0][1]));
+            if (printed.length) writeJson(path, JSON.parse(Buffer.from(printed[0][1], 'base64').toString('utf8')));
             else await this.shell('gh', ['run', 'download', String(workflow.databaseId), '--repo', repo, '--name', 'receipt', '--dir', destination], this.directory);
             const files = readdirSync(destination, { recursive: true }).filter((name) => name.endsWith('receipt.json'));
             if (files.length !== 1) throw new Error(`Expected one deployment receipt in ${destination}`);

@@ -482,8 +482,8 @@ for (const receiptInLog of [true, false]) test('core → module → tenant run r
         }
         if (args[0] === 'run' && args[1] === 'view' && args.includes('--log')) {
             // The runner echoes the script before its output; only the printed receipt counts.
-            return result(receiptInLog ? `Deploy\tPrint\t2026-01-01T00:00:00Z echo "HEARTHLOG_RECEIPT $(jq -c . "$receipt")"
-Deploy\tPrint\t2026-01-01T00:00:01Z HEARTHLOG_RECEIPT ${JSON.stringify(receipt)}\n` : 'Deploy\tDone\n');
+            return result(receiptInLog ? `Deploy\tPrint\t2026-01-01T00:00:00Z echo "HEARTHLOG_RECEIPT $(base64 -w0 "$receipt")"
+Deploy\tPrint\t2026-01-01T00:00:01Z HEARTHLOG_RECEIPT ${Buffer.from(JSON.stringify(receipt)).toString('base64')}\n` : 'Deploy\tDone\n');
         }
         if (args[0] === 'run' && args[1] === 'view') return result({ status: 'completed', conclusion: 'success' });
         if (args[0] === 'run' && args[1] === 'download') {
