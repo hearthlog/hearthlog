@@ -424,7 +424,8 @@ test('core workflow binds source validation and run correlation without changing
     assert.match(text, /environment: npm/);
 });
 
-test('core → module → tenant run resumes across both PRs without repeating dispatch, tags, or validation', async (t) => {
+for (const receiptInLog of [true, false]) test('core → module → tenant run resumes across both PRs without repeating dispatch, tags, or validation' + (receiptInLog ? ' (receipt in the log)' : ' (receipt artifact)'), async (t) => {
+    const receipt = { schemaVersion: 1, siteId: 'home', steps: { frontend: { completedAt: 'now' }, verify: { completedAt: 'now' } } };
     const data = fixture(t);
     const git = (args, cwd) => {
         const result = spawnSync('git', ['-c', 'user.name=Release test', '-c', 'user.email=release@example.invalid', ...args], { cwd, encoding: 'utf8' });
@@ -479,9 +480,15 @@ test('core → module → tenant run resumes across both PRs without repeating d
             return result([{ databaseId: repo === 'example/core' ? 1 : module ? 2 : 3,
                 headSha: value('--commit'), headBranch: module ? 'v1.0.1' : 'main', displayTitle: dispatchTitle, url: 'https://example.invalid/run' }]);
         }
+        if (args[0] === 'run' && args[1] === 'view' && args.includes('--log')) {
+            // The runner echoes the script before its output; only the printed receipt counts.
+            return result(receiptInLog ? `Deploy\tPrint\t2026-01-01T00:00:00Z echo "HEARTHLOG_RECEIPT $(jq -c . "$receipt")"
+Deploy\tPrint\t2026-01-01T00:00:01Z HEARTHLOG_RECEIPT ${JSON.stringify(receipt)}\n` : 'Deploy\tDone\n');
+        }
         if (args[0] === 'run' && args[1] === 'view') return result({ status: 'completed', conclusion: 'success' });
         if (args[0] === 'run' && args[1] === 'download') {
-            writeJson(join(value('--dir'), 'receipt.json'), { schemaVersion: 1, siteId: 'home', steps: { frontend: { completedAt: 'now' }, verify: { completedAt: 'now' } } });
+            assert.ok(!receiptInLog, 'a printed receipt needs no artifact');
+            writeJson(join(value('--dir'), 'receipt.json'), receipt);
             return result();
         }
         if (args[0] === 'pr' && args[1] === 'list') return result([]);

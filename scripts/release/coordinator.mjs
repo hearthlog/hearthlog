@@ -202,9 +202,17 @@ export class Coordinator {
         });
         await this.timed('tenant:deploy', () => this.waitRun('tenant:deploy', this.config.tenants[plan.tenant].repo, workflow));
         await this.step('tenant:receipt', async () => {
+            const { repo } = this.config.tenants[plan.tenant];
             const destination = join(this.directory, 'receipt');
             rmSync(destination, { recursive: true, force: true });
-            await this.shell('gh', ['run', 'download', String(workflow.databaseId), '--repo', this.config.tenants[plan.tenant].repo, '--name', 'receipt', '--dir', destination], this.directory);
+            mkdirSync(destination, { recursive: true });
+            const path = join(destination, 'receipt.json');
+            // The deploy job prints its receipt as one log line; older tenant workflows upload it as an artifact.
+            const log = await this.output('gh', ['run', 'view', String(workflow.databaseId), '--repo', repo, '--log'], this.directory);
+            const printed = [...log.matchAll(/HEARTHLOG_RECEIPT (\{.*\})\s*$/gm)];
+            if (printed.length > 1) throw new Error(`Expected one deployment receipt in the log of run ${workflow.databaseId}`);
+            if (printed.length) writeJson(path, JSON.parse(printed[0][1]));
+            else await this.shell('gh', ['run', 'download', String(workflow.databaseId), '--repo', repo, '--name', 'receipt', '--dir', destination], this.directory);
             const files = readdirSync(destination, { recursive: true }).filter((name) => name.endsWith('receipt.json'));
             if (files.length !== 1) throw new Error(`Expected one deployment receipt in ${destination}`);
             const receipt = readJson(join(destination, files[0]));
