@@ -69,6 +69,8 @@ test('a durable offline save survives a lost append response and another tab tak
     await expect.poll(() => server.sockets.length).toBe(1);
     await context.setOffline(true);
     await submit(page);
+    // The day shows the title while it is typed; the form closes once the event is stored.
+    await expect(page.getByRole('dialog', { name: 'Add event' })).toBeHidden();
     await expect(page.locator(day).getByText('Offline rehearsal')).toBeVisible();
     expect(server.appends).toHaveLength(0);
     await context.setOffline(false);
