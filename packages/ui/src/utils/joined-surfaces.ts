@@ -4,7 +4,8 @@ import { motion } from './motion.js';
  * Joined surfaces: a menu is one piece with the control that opened it, and the side panel is one piece with the row it
  * edits. One SVG behind the surface draws the outline of both and its shadow, with a hole where the real control or row
  * shows through. Any Bits popover on the overlay surface joins by itself; a row takes part with `data-motion-source` or
- * `data-panel-origin`.
+ * `data-panel-origin`, and a button elsewhere names the row it acts on with `data-panel-row`. A new item has a row too:
+ * the page draws it where the item will land and marks it `data-panel-draft`, and the panel stays with it as it moves.
  */
 type Box = { left: number; top: number; right: number; bottom: number };
 type Point = [number, number];
@@ -14,6 +15,12 @@ const FILLET = 14;
 const OVERLAP = 1;
 /** Rows sit flush in their list, so their tab gets a corner of its own. */
 const ROW_RADIUS = 16;
+/** A row taller than this is a section of the page, not something a panel grows from. */
+const ROW_HEIGHT = 240;
+/** The panel's corner and the curve into the tab need this much of its edge above and below the row. */
+const ROOM = 22;
+/** A row at the very end of its list cannot scroll further; the curves then share the little edge there is. */
+const TIGHT_ROOM = 8;
 const DESKTOP = '(min-width: 1024px)';
 
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -165,6 +172,11 @@ function markControl(control: HTMLElement, side: Side, radius: number): void {
     control.style.setProperty('--stor-joint-radius', `${radius}px`);
 }
 
+/** Which panel has the row now: one panel can follow another on the same row, and the first leaves later. */
+const rowOwners = new WeakMap<HTMLElement, HTMLElement>();
+/** The row an open panel grew from, for a panel that takes its place. */
+const panelRows = new WeakMap<HTMLElement, HTMLElement>();
+
 function releaseControl(control: HTMLElement): void {
     delete control.dataset.storJoined;
     control.style.removeProperty('--stor-joint-radius');
@@ -251,10 +263,18 @@ function joinMenu(wrapper: HTMLElement, content: HTMLElement): (() => void) | un
     return end;
 }
 
-let originRow: { node: HTMLElement; time: number } | undefined;
+let originRow: { node: HTMLElement; time: number; replaces?: boolean } | undefined;
 let originButton: { node: HTMLElement; time: number } | undefined;
 const menuControls = new WeakMap<Element, HTMLElement>();
 const ROW = '[data-panel-origin],[data-motion-source]';
+const rowById = (id: string) => document.querySelector<HTMLElement>(`[data-motion-source="${CSS.escape(id)}"],[data-panel-origin="${CSS.escape(id)}"]`);
+
+/** "Edit" in a panel, and leaving that form again, opens another panel in its place, on the same row. */
+function rowOfPanel(target: Element, time: number): typeof originRow {
+    const panel = target.closest<HTMLElement>('.stor-drawer');
+    const node = panel && panelRows.get(panel);
+    return node ? { node, time, replaces: true } : undefined;
+}
 
 /** Watches for menus and remembers which row or button the user acted on. Installed once, by the layout. */
 export function trackJoints(): () => void {
@@ -266,11 +286,15 @@ export function trackJoints(): () => void {
         const node = (menu && menuControls.get(menu)) || event.target.closest<HTMLElement>('button,a,[role="button"],[data-motion-trigger]');
         const time = performance.now();
         originButton = node ? { node, time } : undefined;
-        const row = node?.closest<HTMLElement>(ROW);
-        originRow = row ? { node: row, time } : undefined;
+        const named = node?.closest<HTMLElement>('[data-panel-row]')?.dataset.panelRow;
+        const row = named ? rowById(named) : node?.closest<HTMLElement>(ROW);
+        originRow = row ? { node: row, time } : rowOfPanel(event.target, time);
         if (!menu && node?.hasAttribute('aria-expanded')) lastTrigger = { node, time };
     };
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Enter' || event.key === ' ') remember(event); else originRow = originButton = undefined; };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Enter' || event.key === ' ') remember(event); else {
+        originButton = undefined;
+        originRow = event.target instanceof Element ? rowOfPanel(event.target, performance.now()) : undefined;
+    } };
     const observer = new MutationObserver((records) => {
         for (const record of records) {
             for (const node of record.removedNodes) {
@@ -307,36 +331,55 @@ function visibleBox(node: HTMLElement): Box {
     for (let parent = node.parentElement; parent; parent = parent.parentElement) {
         if (getComputedStyle(parent).overflowY === 'visible') continue;
         const clip = boxOf(parent);
-        box.top = Math.max(box.top, clip.top);
+        // Scroll padding is where a header covers the top of the list.
+        box.top = Math.max(box.top, clip.top + (Number.parseFloat(getComputedStyle(parent).scrollPaddingTop) || 0));
         box.bottom = Math.min(box.bottom, clip.bottom);
     }
     return box;
 }
 
+/** The row of the item being added. Its value names the place, so a change of day is noticed on the same element. */
+const draftRow = () => [...document.querySelectorAll<HTMLElement>('[data-panel-draft]')].find((node) => node.offsetParent !== null);
+
+/** A row cut by the edge of its list moves just far enough to show whole beside the panel. A draft may be further off. */
+function bringIntoView(row: HTMLElement, panel: Box, anyDistance = false): void {
+    let list = row.parentElement;
+    while (list && !(list.scrollHeight > list.clientHeight && /auto|scroll/.test(getComputedStyle(list).overflowY))) list = list.parentElement;
+    if (!list) return;
+    const box = boxOf(row);
+    const clip = boxOf(list);
+    const top = Math.max(clip.top + (Number.parseFloat(getComputedStyle(list).scrollPaddingTop) || 0), panel.top + ROOM);
+    const bottom = Math.min(clip.bottom, panel.bottom - ROOM);
+    const height = box.bottom - box.top;
+    if (height > bottom - top) return;
+    const by = box.top < top ? box.top - top : box.bottom > bottom ? Math.ceil(box.bottom - bottom) : 0;
+    if (by && (anyDistance || Math.abs(by) <= height)) list.scrollBy({ top: by, behavior: 'instant' });
+}
+
 /**
  * Attach inside the side panel. When a row opened it, the row lifts out of the page and the panel grows from it.
+ * A new item's row does the same without having been clicked, and may move to another day while the panel is open.
  * Returns nothing when there is no such row, or on a phone, where the panel is a sheet from the bottom.
  */
 export function joinPanelToRow(anchor: HTMLElement): (() => void) | undefined {
-    const origin = originRow;
-    if (!origin || performance.now() - origin.time > 1500 || !matchMedia(DESKTOP).matches || plainEdges()) return;
-    originRow = undefined;
+    if (!matchMedia(DESKTOP).matches || plainEdges()) return;
+    const recent = originRow && performance.now() - originRow.time <= 1500 ? originRow : undefined;
+    const added = draftRow();
+    const first = added ?? recent?.node;
     const panel = anchor.closest<HTMLElement>('.stor-drawer');
-    if (!panel) return;
-    const id = origin.node.dataset.panelOrigin || origin.node.dataset.motionSource;
-    let row = origin.node;
+    if (!first || !panel) return;
+    originRow = undefined;
+    const draft = Boolean(added);
+    const id = first.dataset.panelOrigin || first.dataset.motionSource;
+    let row = first;
     const fits = (): Box | null => {
-        if (!row.isConnected) {
-            const again = id && document.querySelector<HTMLElement>(`[data-motion-source="${CSS.escape(id)}"],[data-panel-origin="${CSS.escape(id)}"]`);
-            if (!again) return null;
-            row = again;
-        }
+        if (!row.isConnected) return null;
         const whole = boxOf(row);
         const box = visibleBox(row);
         const target = panelBox();
         const height = whole.bottom - whole.top;
-        if (height > 160 || box.bottom - box.top < height - 1 || box.left > target.left - 160 || box.right < target.left - 48) return null;
-        if (box.top < target.top + 22 || box.bottom > target.bottom - 22) return null;
+        if (height > ROW_HEIGHT || box.bottom - box.top < height - 1 || box.left > target.left - 160 || box.right < target.left - 48) return null;
+        if (box.top < target.top + TIGHT_ROOM || box.bottom > target.bottom - TIGHT_ROOM) return null;
         return { ...box, right: target.left };
     };
     // The panel slides in; its resting place comes from layout, not from the moving box.
@@ -345,79 +388,144 @@ export function joinPanelToRow(anchor: HTMLElement): (() => void) | undefined {
         const left = panel.offsetLeft;
         return { left, top, right: left + panel.offsetWidth, bottom: top + panel.offsetHeight };
     };
-    if (!fits()) return;
+    bringIntoView(row, panelBox(), draft);
+    if (!draft && !fits()) return;
     const overlay = [...document.querySelectorAll<HTMLElement>('.stor-drawer-overlay')].at(-1);
     const css = getComputedStyle(panel);
     const radius = Number.parseFloat(css.borderTopLeftRadius) || 22;
-    const joint = new Joint(panel, panel, 'panel', css.backgroundColor);
-    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : motion.expand;
+    const fill = css.backgroundColor;
+    let joint: Joint | undefined;
+    const still = recent?.replaces || matchMedia('(prefers-reduced-motion: reduce)').matches;
     const opened = performance.now();
+    /** How long the panel grows; settled when it first joins, since one that has slid in stays as it is. */
+    let duration: number | undefined;
     let marked: HTMLElement | null = null;
+    let drawnAt: Box | undefined;
+    /** Where the draft was last looked for, and until when it is still scrolled to. */
+    let spot = draft ? row.dataset.panelDraft : undefined;
+    let reach = opened + 600;
     let stop = () => {};
     let ended = false;
     const release = () => {
-        if (!marked) return;
-        releaseControl(marked);
-        marked.style.removeProperty('--stor-joint-cover');
+        if (marked && rowOwners.get(marked) === panel) {
+            releaseControl(marked);
+            marked.style.removeProperty('--stor-joint-cover');
+            rowOwners.delete(marked);
+        }
         marked = null;
+    };
+    /** The panel goes on without its row. */
+    const separate = () => {
+        joint?.leave();
+        joint = undefined;
+        drawnAt = undefined;
+        release();
+        panel.style.clipPath = '';
+        if (overlay) overlay.style.clipPath = '';
+        delete panel.dataset.storJoined;
     };
     const end = () => {
         if (ended) return;
         ended = true;
         stop();
         state.disconnect();
-        joint.leave();
+        drafts?.disconnect();
+        cancelAnimationFrame(looking);
+        // One that closes keeps the row undimmed while it fades.
+        if (panel.dataset.state !== 'closed') return separate();
+        joint?.leave();
         release();
         panel.style.clipPath = '';
-        if (overlay) overlay.style.clipPath = '';
-        if (panel.dataset.state !== 'closed') delete panel.dataset.storJoined;
     };
-    const place = () => {
-        if (ended || panel.dataset.state === 'closed') return;
-        if (!fits()) return end();
+    /** Finds the row again after the list has drawn it anew, or in the draft's new place. */
+    const find = (): boolean => {
+        const next = draft ? draftRow() : row.isConnected ? row : id ? rowById(id) : undefined;
+        if (!next) return false;
+        const moved = next !== row || (draft && next.dataset.panelDraft !== spot);
+        if (moved) {
+            row = next;
+            spot = next.dataset.panelDraft;
+            reach = performance.now() + 600;
+            stop();
+            stop = follow([panel, row], place);
+        }
+        if (draft && performance.now() < reach) bringIntoView(row, panelBox(), true);
+        return true;
+    };
+    function place(): void {
+        if (ended || panel!.dataset.state === 'closed') return;
+        if (!find() || !fits()) {
+            // A draft can be out of sight for a moment, while its new day loads. Any other row is gone for good.
+            if (draft) separate();
+            else end();
+            return;
+        }
+        panel!.dataset.storJoined = '';
         if (marked !== row) {
             release();
             marked = row;
+            rowOwners.set(row, panel!);
+            panelRows.set(panel!, row);
             markControl(row, 'left', ROW_RADIUS);
         }
         const rest = panelBox();
         // The row's own content moves into the part the panel leaves free.
         row.style.setProperty('--stor-joint-cover', `${Math.max(0, round(boxOf(row).right - rest.left))}px`);
         const tab = fits();
-        if (!tab) return end();
+        if (!tab) return draft ? separate() : end();
+        duration ??= still || performance.now() - opened > 80 ? 0 : motion.expand;
         // The panel starts as tall as the row and opens to its full height; its outline moves with it.
         const time = duration ? Math.min(1, (performance.now() - opened) / duration) : 1;
         const grown = 1 - (1 - time) ** 4;
         const box = { ...rest, top: tab.top + (rest.top - tab.top) * grown, bottom: tab.bottom + (rest.bottom - tab.bottom) * grown };
-        panel.style.clipPath = time < 1 ? `inset(${box.top - rest.top}px 0 ${rest.bottom - box.bottom}px 0 round ${radius}px)` : '';
+        panel!.style.clipPath = time < 1 ? `inset(${box.top - rest.top}px 0 ${rest.bottom - box.bottom}px 0 round ${radius}px)` : '';
+        // A row that went to another day leaves its old tab to fade; the tab does not travel across the page.
+        if (joint && drawnAt && Math.abs(drawnAt.top - tab.top) > (tab.bottom - tab.top) / 2) {
+            joint.leave();
+            joint = undefined;
+        }
+        joint ??= new Joint(panel!, panel!, 'panel', fill);
         joint.draw(tab, box, 'left', ROW_RADIUS, radius);
+        drawnAt = tab;
         if (overlay) overlay.style.clipPath = around(innerWidth, innerHeight, holePath(tab, 'left', ROW_RADIUS));
-    };
+    }
     const state = new MutationObserver(() => {
         if (panel.hasAttribute('data-ending-style') || panel.dataset.state === 'closed') end();
     });
     state.observe(panel, { attributes: true, attributeFilter: ['data-state', 'data-ending-style'] });
-    panel.dataset.storJoined = '';
+    let looking = 0;
+    const drafts = draft ? new MutationObserver(() => {
+        cancelAnimationFrame(looking);
+        looking = requestAnimationFrame(place);
+    }) : undefined;
+    drafts?.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-panel-draft'] });
+    stop = follow([panel, row], place);
     place();
-    if (!ended) stop = follow([panel, row], place);
     return end;
 }
 
 /**
- * Attach inside a confirm dialog. Asked for from a panel's footer or a row's menu, the question opens joined to that
- * button instead of in the middle of the window. Anything else keeps the centred dialog.
+ * Attach inside a dialog. A question asked from a panel's footer or a row's menu opens joined to that button instead of
+ * in the middle of the window, and so does a form whose button is marked `data-dialog-origin` while it is open, for a new
+ * item on a page without rows. Anything else keeps the centred dialog.
  */
-export function joinConfirm(anchor: HTMLElement): (() => void) | undefined {
-    const origin = originButton;
+export function joinDialog(anchor: HTMLElement): (() => void) | undefined {
     const dialog = anchor.closest<HTMLElement>('.stor-dialog');
-    if (!dialog || !origin || performance.now() - origin.time > 1500 || !matchMedia('(min-width: 768px)').matches || plainEdges()) return;
-    const control = origin.node;
-    if (!control.isConnected || !(control.closest('.stor-drawer-footer') || control.matches('[aria-haspopup="menu"]'))) return;
+    if (!dialog || !matchMedia('(min-width: 768px)').matches || plainEdges()) return;
+    const question = dialog.getAttribute('role') === 'alertdialog';
+    const asked = originButton && performance.now() - originButton.time <= 1500 && originButton.node.isConnected ? originButton.node : undefined;
+    // A shortcut opens a form without a click on its button.
+    const control = question
+        ? asked && (asked.closest('.stor-drawer-footer') || asked.matches('[aria-haspopup="menu"]')) ? asked : undefined
+        : asked?.hasAttribute('data-dialog-origin') ? asked
+            : [...document.querySelectorAll<HTMLElement>('[data-dialog-origin]')].find((node) => node.offsetParent !== null);
+    if (!control) return;
     const surface = getComputedStyle(dialog).backgroundColor;
-    if (!readable(control, surface)) return;
+    // A form's button gives up its fill and takes the dialog's ink (recipes.css).
+    if (question && !readable(control, surface)) return;
     const radius = 16;
     const tabRadius = tabRadiusOf(control);
-    dialog.dataset.storJoined = '';
+    dialog.dataset.storJoined = question ? '' : 'form';
     const overlay = dialog.previousElementSibling?.classList.contains('stor-backdrop') ? dialog.previousElementSibling as HTMLElement : null;
     if (overlay) overlay.dataset.storJoined = '';
     const joint = new Joint(dialog, dialog, 'menu', surface);

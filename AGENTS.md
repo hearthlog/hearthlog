@@ -483,10 +483,18 @@ with the control that opened it: one outline, one shadow, an inward curve where 
 select or date picker on `--stor-surface-overlay` that opens above or below its control joins by itself, in modules
 too; do not draw your own arrow, gap or shadow. A menu on another colour, one that opens sideways, and one whose
 control has a filled colour stay separate, and `data-stor-separate` on the content opts out. From `lg` the side panel
-(`Drawer`) grows out of the row that opened it: give the row `data-motion-source` or `data-panel-origin` with its id.
-The row keeps its content in the part the panel leaves free (`--stor-joint-cover`). A new item has no row and slides
-in. `ConfirmDialog` joins the drawer footer button or the row menu that asked. Phones keep bottom sheets and centred
-questions; forced colours and more contrast keep separate, outlined surfaces.
+(`Drawer`) grows out of the row that opened it: give the row `data-motion-source` or `data-panel-origin` with its id;
+a button outside the row names it with `data-panel-row`. In Calendar the row is the week. A panel opened from another
+panel ("Edit" in the details) keeps that panel's row. The row keeps its content in the part the panel leaves free
+(`--stor-joint-cover`, `[data-stor-joined]`): drop columns that would not fit. A row cut by the edge of its list is
+scrolled just into view first; a list with a sticky header says how tall it is with `scroll-padding-top`. A new item has
+a row too: while its form is open the page draws a draft row where the item will land, filled from the form, marked
+`data-panel-draft` with its place (the day) as the value, and the panel grows from it however it was opened. When the
+date changes, draw the row on its new day with the new value: the list scrolls to it and the panel joins it there. Give
+the draft the id it will be saved with, and mark the saved row while the panel is still open, so nothing jumps on save.
+No filter may hide a draft. On a page without rows the form is a `Modal` whose button carries `data-dialog-origin`
+while the form is open; it joins that button, which stands in for its title, so give the form a Cancel button. `ConfirmDialog` joins the drawer footer button or the row menu that asked. Phones keep bottom
+sheets, centred questions and no draft row; forced colours and more contrast keep separate, outlined surfaces.
 
 Layout, type, and motion tokens live in `packages/ui/src/styles/base.css` `:root`:
 `--stor-section-gap`, `--stor-panel-padding`, `--stor-panel-radius`,
