@@ -421,7 +421,7 @@ html[data-theme="dark"] .stor-joint { filter: drop-shadow(0 0 .5px rgba(255, 244
     border-radius: var(--stor-joint-radius) 0 0 var(--stor-joint-radius);
     background: var(--stor-surface-sheet) !important;
 }
-/* A form's button is filled; as the top of its dialog it takes the dialog's surface and ink. */
+/* A form's button is filled; as the top of its dialog it takes the dialog's surface and ink. A calendar day does too. */
 [data-dialog-origin][data-stor-joined] { background: var(--stor-surface-sheet) !important; color: var(--stor-ink) !important; }
 [data-dialog-origin][data-stor-joined] .stor-kbd { visibility: hidden; }
 /* A question joined to the button that asked it, or a short form to the button that opened it. */
@@ -434,10 +434,11 @@ html[data-theme="dark"] .stor-joint { filter: drop-shadow(0 0 .5px rgba(255, 244
 .stor-dialog[data-stor-joined] > header > * { font-size: 15px; line-height: 20px; }
 .stor-dialog[data-stor-joined] > header + div { padding-inline: 18px; font-size: 13.5px; }
 .stor-dialog[data-stor-joined] > footer { padding: 14px 16px 16px; }
-.stor-dialog[data-stor-joined="form"] { width: min(26rem, calc(100vw - 24px)); max-width: none; border-radius: 20px; }
+.stor-dialog[data-stor-joined="form"] { width: min(26rem, calc(100vw - 24px)); max-width: none; max-height: var(--stor-joint-height, 90vh); border-radius: 20px; }
 /* Its button is the title; Esc, a click outside and the form's Cancel close it. */
 .stor-dialog[data-stor-joined="form"] > header { display: none; }
 .stor-dialog[data-stor-joined="form"] > header + div { padding: 20px; font-size: inherit; }
+.stor-dialog[data-stor-joined="form"] > header + div + footer { padding: 0 20px 20px; }
 .stor-backdrop[data-stor-joined] { background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
 
 .stor-refined .stor-segmented-option { min-height: 44px; }

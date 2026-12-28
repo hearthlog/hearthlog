@@ -484,7 +484,7 @@ select or date picker on `--stor-surface-overlay` that opens above or below its 
 too; do not draw your own arrow, gap or shadow. A menu on another colour, one that opens sideways, and one whose
 control has a filled colour stay separate, and `data-stor-separate` on the content opts out. From `lg` the side panel
 (`Drawer`) grows out of the row that opened it: give the row `data-motion-source` or `data-panel-origin` with its id;
-a button outside the row names it with `data-panel-row`. In Calendar the row is the week. A panel opened from another
+a button outside the row names it with `data-panel-row`. A panel opened from another
 panel ("Edit" in the details) keeps that panel's row. The row keeps its content in the part the panel leaves free
 (`--stor-joint-cover`, `[data-stor-joined]`): drop columns that would not fit. A row cut by the edge of its list is
 scrolled just into view first; a list with a sticky header says how tall it is with `scroll-padding-top`. A new item has
@@ -493,7 +493,10 @@ a row too: while its form is open the page draws a draft row where the item will
 date changes, draw the row on its new day with the new value: the list scrolls to it and the panel joins it there. Give
 the draft the id it will be saved with, and mark the saved row while the panel is still open, so nothing jumps on save.
 No filter may hide a draft. On a page without rows the form is a `Modal` whose button carries `data-dialog-origin`
-while the form is open; it joins that button, which stands in for its title, so give the form a Cancel button. `ConfirmDialog` joins the drawer footer button or the row menu that asked. Phones keep bottom
+while the form is open; it joins that button, which stands in for its title, so give the form a Cancel button.
+A place on the page can carry the mark too: Calendar's form grows out of its day, which holds the event while it is typed.
+Give the mark the place as its value and move it when the date is settled, not at every key; the form follows. `ConfirmDialog` joins
+the button in a panel's or form's footer, or the row menu, that asked. Phones keep bottom
 sheets, centred questions and no draft row; forced colours and more contrast keep separate, outlined surfaces.
 
 Layout, type, and motion tokens live in `packages/ui/src/styles/base.css` `:root`:
