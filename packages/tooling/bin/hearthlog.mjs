@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// The `hearthlog` command: runs the TypeScript tools through tsx. `build`, `init`, `export`, `check-module`, `lock`, `artifact`, and
-// `gallery-public:build` start before a site has generated files (or write their own), so they run alone; the
+// The `hearthlog` command: runs the TypeScript tools through tsx. `build`, `init`, `export`, `check-module`, `artifact`, and
+// `gallery-public:build` start before a site has generated files (or write their own), so they run alone; `lock` writes
+// the catalog of every installed module first, except with `--check`; the
 // `apple:*` commands run the build and then the tools of `@hearthlog/native` (a dependency of the site, not of this
 // package); `ensure`, `deploy`, and `deploy-ledger` run the build and then a deploy tool; `dev-ledger` runs the build
 // and then the dev server with a local Ledger; every other command goes to the CLI.
@@ -73,6 +74,14 @@ if (command === 'plan') {
     const env = { ...process.env, ...(rest.includes('--site') && site ? { VITE_STOR_TENANT: site } : {}) };
     // The build's messages go to stderr: `plan --json` writes only the plan to stdout.
     const built = spawnSync(process.execPath, [tsx, source('generate/build-generated.ts'), '--quiet'], { stdio: ['inherit', 2, 'inherit'], env }).status ?? 1;
+    if (built !== 0) process.exit(built);
+}
+
+// A module that was just added is in no catalog until the lock names it, and reading the site's features needs the
+// catalog: write the one of every installed module first (the next command rebuilds the site's own). `--check` only
+// compares, because the deploy workflow runs it on generated files it has already sealed.
+if (command === 'lock' && !rest.includes('--check')) {
+    const built = run([source('generate/build-generated.ts'), '--all-modules', '--quiet']);
     if (built !== 0) process.exit(built);
 }
 
