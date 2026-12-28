@@ -649,7 +649,32 @@
         }
     }
 
+    // A new event shows in its day while it is typed, and the panel grows from that week. Phones have a sheet.
+    const adding = $derived(drawerOpen && !editingId && !phone.current);
+    let newEventId = $state("");
+    /** Set while a saved event's own chip is still being read, so its place in the day does not close up. */
+    let landing = $state(false);
+    /** The last whole date: the field is empty or in year 2 for a moment while a date is typed. */
+    let typedDay = "";
+    const wholeDay = $derived.by(() => {
+        if (draft.eventDate >= "1900") typedDay = draft.eventDate;
+        return typedDay;
+    });
+    const draftDay = $derived(adding || landing ? wholeDay : "");
+
+    // The list may not have drawn the week the event moved to.
+    $effect(() => {
+        const day = adding ? wholeDay : "";
+        if (!day) return;
+        void tick().then(() => {
+            if (document.querySelector("[data-panel-draft]")) return;
+            list?.scrollTo({ key: weekStartOf(day), at: monthKeyOf(day), ratio: 0.3 }, "auto");
+        });
+    });
+
     function startCreate(eventDate = defaultEventDate()): void {
+        landing = false;
+        newEventId = crypto.randomUUID();
         editingId = null;
         editingEvent = null;
         draft = emptyDraft(eventDate);
@@ -702,15 +727,18 @@
                     id: crypto.randomUUID(),
                     type: "CALENDAR_EVENT_ADDED",
                     timestamp: Date.now(),
-                    payload: { id: crypto.randomUUID(), ...eventPayload() },
+                    payload: { id: newEventId, ...eventPayload() },
                 };
                 await executeLocalCommand(addEvent);
                 notify.success("Event added");
+                landing = !phone.current;
+                setTimeout(() => { landing = false; }, 2000);
             }
             drawerOpen = false;
             await invalidate("app:calendar");
         } catch (error) {
             console.error("Failed to save calendar event:", error);
+            newEventId = crypto.randomUUID();
             notify.error("Could not save the event");
         } finally {
             saving = false;
@@ -969,12 +997,15 @@
 {/snippet}
 
 {#snippet weekRow(week: string, loaded: CalendarWeek | undefined)}
-    <div class="stor-calendar-week" role="row" style="--stor-cal-bands: {loaded?.bands.length ?? 0}">
+    <!-- The week is the row the event panel grows from: all seven days move into the part it leaves free. -->
+    <div class="stor-calendar-week" role="row" data-panel-origin="week-{week}" data-panel-draft={adding && weekStartOf(wholeDay) === week ? wholeDay : undefined} style="--stor-cal-bands: {loaded?.bands.length ?? 0}">
         {#each weekDays(week) as dayKey, col (dayKey)}
             {@const info = dayInfo(dayKey)}
             {@const cell = loaded?.days[col]}
             {@const cellItems = cell?.items ?? []}
             {@const cellRanges = loaded && cell ? cell.lanes.map((lane) => loaded.bands[lane].range) : []}
+            {@const drafted = draftDay === dayKey && !cellItems.some((item) => item.sourceKey === "event" && item.id === newEventId)}
+            {@const chips = drafted ? MAX_DAY_CHIPS - 1 : MAX_DAY_CHIPS}
             {@const hasItems = cellItems.length + cellRanges.length > 0}
             {@const today = dayKey === data.today}
             {@const selected = dayKey === selectedDate}
@@ -988,6 +1019,7 @@
                 class="stor-calendar-day group hover:bg-[var(--stor-surface-hover)]"
                 onclick={() => { if (phone.current) selectDay(dayKey); }}
                 class:stor-calendar-out={outOfMonth}
+                class:stor-calendar-adding={adding && wholeDay === dayKey}
             >
                 <button
                     type="button"
@@ -1005,7 +1037,7 @@
                         <span class="block truncate rounded-lg {outOfMonth ? 'bg-[var(--stor-surface)]' : 'bg-[var(--stor-surface-muted)]'} px-1.5 py-1 text-[10.5px] font-semibold text-[var(--stor-muted-text)]" title={info.holidayName}>{info.holidayName}</span>
                     {/if}
                     {#if !loaded}<div class="mt-2 h-3 rounded bg-[var(--stor-surface-muted)] motion-safe:animate-pulse" aria-label="Loading events"></div>{/if}
-                    {#each cellItems.slice(0, MAX_DAY_CHIPS) as item (item.sourceKey + item.id)}
+                    {#each cellItems.slice(0, chips) as item (item.sourceKey + item.id)}
                         {@const presentation = calendarSourcePresentation(item.sourceKey)}
                         {@const href = itemHref(item, dayKey)}
                         {@const chipClass = `flex w-full min-w-0 items-center gap-1 rounded-[6px] px-1.5 py-1 text-left text-[10.5px] max-md:rounded-[5px] max-md:px-1 max-md:py-0.5 max-md:text-[10px] max-md:tracking-[-0.01em] transition hover:bg-[var(--stor-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] ${outOfMonth ? 'bg-[var(--stor-surface)]' : 'bg-[var(--stor-surface-muted)]'} text-[var(--stor-ink)]`}
@@ -1013,11 +1045,12 @@
                             <button
                                 type="button"
                                 class={chipClass}
+                                class:stor-calendar-editing={drawerOpen && editingId === item.id}
                                 onclick={() => runCommandAction(() => void openItem(item))}
                                 aria-label={itemAriaLabel(item)}
                             >
                                 <span class="h-1.5 w-1.5 shrink-0 rounded-full {TONE_DOTS[presentation.tone]}" aria-hidden="true"></span>
-                                {#if item.startTime}<span class="hidden shrink-0 font-mono text-[var(--stor-muted-text)] xl:inline">{item.startTime}</span>{/if}
+                                {#if item.startTime}<span class="stor-calendar-time hidden shrink-0 font-mono text-[var(--stor-muted-text)] xl:inline">{item.startTime}</span>{/if}
                                 <span class="min-w-0 flex-1 truncate font-semibold">{item.title}</span>
                                 {#if item.pinned}<IconPin class="h-3 w-3 shrink-0 text-[var(--stor-accent-text)]" />{/if}
                             </button>
@@ -1034,12 +1067,20 @@
                             </span>
                         {/if}
                     {/each}
-                    {#if cellItems.length > MAX_DAY_CHIPS}
+                    {#if drafted}
+                        <span class="stor-calendar-draft flex w-full min-w-0 items-center gap-1 rounded-[6px] px-1.5 py-1 text-[10.5px]" aria-hidden="true">
+                            <span class="h-1.5 w-1.5 shrink-0 rounded-full {TONE_DOTS[calendarSourcePresentation('event').tone]}"></span>
+                            {#if draft.startTime}<span class="stor-calendar-time hidden shrink-0 font-mono text-[var(--stor-muted-text)] xl:inline">{draft.startTime}</span>{/if}
+                            <span class="min-w-0 flex-1 truncate {draft.title.trim() ? 'font-semibold' : 'text-[var(--stor-faint-text)]'}">{draft.title.trim() || "New event"}</span>
+                            {#if draft.pinned}<IconPin class="h-3 w-3 shrink-0 text-[var(--stor-accent-text)]" />{/if}
+                        </span>
+                    {/if}
+                    {#if cellItems.length > chips}
                         <button
                             type="button"
                             class="w-full rounded-lg px-1.5 py-0.5 text-left text-[10.5px] font-semibold text-[var(--stor-muted-text)] hover:bg-[var(--stor-surface-hover)]"
                             onclick={() => selectDay(dayKey)}
-                        >+{cellItems.length - MAX_DAY_CHIPS} more</button>
+                        >+{cellItems.length - chips} more</button>
                     {/if}
                 </div>
                 <CommandOnly>
@@ -1326,6 +1367,28 @@
     }
     .stor-calendar-band {
         display: none;
+    }
+    /* What the open panel is about, in its week. */
+    .stor-calendar-editing {
+        background: var(--stor-accent-soft);
+        color: var(--stor-accent-text);
+    }
+    .stor-calendar-adding {
+        background: color-mix(in srgb, var(--stor-accent-soft) 60%, var(--stor-surface));
+    }
+    /* The event being added. */
+    .stor-calendar-draft {
+        background: var(--stor-surface-raised);
+        color: var(--stor-ink);
+        box-shadow: var(--stor-elevation-2);
+    }
+    /* Seven days in the free part leave room for the name, not the time. */
+    .stor-calendar-week:global([data-stor-joined]) .stor-calendar-time {
+        display: none;
+    }
+    /* The weekday names cover the top of the weeks. */
+    .stor-calendar-weeks :global(.stor-calendar-scroller) {
+        scroll-padding-top: 36px;
     }
     @media (min-width: 768px) {
         /* The dates are left-aligned here: 4px of day padding, then the number inside its 32px circle. */

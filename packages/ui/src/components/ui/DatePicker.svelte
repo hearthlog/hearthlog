@@ -105,7 +105,8 @@
     function toInputValue(nextValue: DateValue | undefined) {
         if (!nextValue) return "";
         if (granularity === "minute" && nextValue instanceof CalendarDateTime) {
-            return `${nextValue.year}-${pad(nextValue.month)}-${pad(nextValue.day)}T${pad(nextValue.hour)}:${pad(nextValue.minute)}`;
+            // A year being typed passes through 2, 20 and 202; without its zeros it would not parse and clear the field.
+            return `${String(nextValue.year).padStart(4, "0")}-${pad(nextValue.month)}-${pad(nextValue.day)}T${pad(nextValue.hour)}:${pad(nextValue.minute)}`;
         }
         return nextValue.toString().slice(0, 10);
     }
