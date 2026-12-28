@@ -137,9 +137,9 @@ Notes:
   `pnpm build:generated --check` fails when the outputs are stale. Edit
   `packages/contracts/src/event/entity-definitions.ts` or a module's `src/data/` and rebuild. Generated files
   are imported only through `#generated/*` (mapped in `package.json` `imports`; `check:modules` fails on a
-  path import). `pnpm lock:modules` writes the catalog of every installed module first; the next command
-  rebuilds the active site. Per-tenant module routes and the startup file in `src/routes/(modules)/` also come
-  from the build.
+  path import). `pnpm lock:modules` (in a site, `hearthlog lock`) writes the catalog of
+  every installed module first; the next command rebuilds the active site. `hearthlog lock --check` writes
+  nothing. Per-tenant module routes and the startup file in `src/routes/(modules)/` also come from the build.
 - **Schema changes are migrations.** Bump `SCHEMA_VERSION` in
   `packages/runtime/src/db/schema-version.ts` when the materialized schema changes. A new
   column or changed meaning in a module's read model raises that module's
