@@ -39,9 +39,14 @@ async function addEvent(page, title, options = {}) {
     const dialog = page.getByRole('dialog', { name: 'Add event' });
     await dialog.getByLabel('Event title').fill(title);
     if (options.time) await dialog.getByLabel('Time').fill(options.time);
-    if (options.notes) await dialog.getByLabel('Notes').fill(options.notes);
+    if (options.notes) {
+        await dialog.getByRole('button', { name: 'Notes' }).click();
+        await dialog.getByLabel('Notes').fill(options.notes);
+    }
     if (options.pinned) await dialog.getByRole('switch', { name: 'Pin this event' }).click();
     await dialog.getByRole('button', { name: 'Add event' }).click();
+    // The day shows the title while it is typed; the form closes once the event is stored.
+    await expect(dialog).toBeHidden();
 }
 
 async function addEventOnDate(page, date, title, options = {}) {

@@ -66,6 +66,7 @@
     import { runCommandAction as runWorkspaceCommandAction } from "@hearthlog/ui/state/commands.js";
     import CommandOnly from "@hearthlog/ui/components/commands/CommandOnly.svelte";
     import CommandDrawer from "@hearthlog/ui/components/commands/CommandDrawer.svelte";
+    import CommandModal from "@hearthlog/ui/components/commands/CommandModal.svelte";
     import CommandConfirmDialog from "@hearthlog/ui/components/commands/CommandConfirmDialog.svelte";
     import Button from "@hearthlog/ui/components/ui/Button.svelte";
     import MonthNavigator from "@hearthlog/ui/components/ui/MonthNavigator.svelte";
@@ -649,28 +650,45 @@
         }
     }
 
-    // A new event shows in its day while it is typed, and the panel grows from that week. Phones have a sheet.
-    const adding = $derived(drawerOpen && !editingId && !phone.current);
+    // From `md` the event's form grows out of its day, and a new event shows there while it is typed. Phones have a sheet.
+    const placing = $derived(drawerOpen && !phone.current);
     let newEventId = $state("");
+    const formEventId = $derived(editingId ?? newEventId);
     /** Set while a saved event's own chip is still being read, so its place in the day does not close up. */
     let landing = $state(false);
-    /** The last whole date: the field is empty or in year 2 for a moment while a date is typed. */
-    let typedDay = "";
-    const wholeDay = $derived.by(() => {
-        if (draft.eventDate >= "1900") typedDay = draft.eventDate;
-        return typedDay;
+    /** The day the form hangs from. A date being typed passes through other days, so it counts once the typing settles. */
+    let formDay = $state("");
+    let dayTimer: ReturnType<typeof setTimeout> | undefined;
+    const inDateField = (node: EventTarget | null) => node instanceof Element && node.getAttribute("role") === "spinbutton";
+
+    function moveToDay(): void {
+        clearTimeout(dayTimer);
+        if (draft.eventDate >= "1900") formDay = draft.eventDate;
+    }
+
+    $effect(() => {
+        const day = draft.eventDate;
+        if (!placing || day === untrack(() => formDay)) return;
+        if (!inDateField(document.activeElement)) return untrack(moveToDay);
+        dayTimer = setTimeout(moveToDay, 900);
+        return () => clearTimeout(dayTimer);
     });
-    const draftDay = $derived(adding || landing ? wholeDay : "");
 
     // The list may not have drawn the week the event moved to.
     $effect(() => {
-        const day = adding ? wholeDay : "";
+        const day = placing ? formDay : "";
         if (!day) return;
         void tick().then(() => {
-            if (document.querySelector("[data-panel-draft]")) return;
+            if (document.querySelector("[data-dialog-origin]")) return;
             list?.scrollTo({ key: weekStartOf(day), at: monthKeyOf(day), ratio: 0.3 }, "auto");
         });
     });
+
+    async function openNotes(): Promise<void> {
+        eventNotesOpen = true;
+        await tick();
+        document.getElementById("calendar-event-notes")?.focus();
+    }
 
     function startCreate(eventDate = defaultEventDate()): void {
         landing = false;
@@ -678,11 +696,13 @@
         editingId = null;
         editingEvent = null;
         draft = emptyDraft(eventDate);
+        formDay = eventDate;
         errors = {};
         drawerOpen = true;
     }
 
     function startEdit(event: CalendarEvent): void {
+        landing = false;
         editingId = event.id;
         editingEvent = event;
         draft = {
@@ -692,6 +712,7 @@
             notes: event.notes,
             pinned: Boolean(event.pinned),
         };
+        formDay = event.event_date;
         errors = {};
         drawerOpen = true;
     }
@@ -731,9 +752,10 @@
                 };
                 await executeLocalCommand(addEvent);
                 notify.success("Event added");
-                landing = !phone.current;
-                setTimeout(() => { landing = false; }, 2000);
             }
+            moveToDay();
+            landing = !phone.current;
+            setTimeout(() => { landing = false; }, 2000);
             drawerOpen = false;
             await invalidate("app:calendar");
         } catch (error) {
@@ -766,7 +788,8 @@
     }
 
     function requestDelete(id: string): void {
-        drawerOpen = false;
+        // Beside its day the form stays, and the question joins its Delete button.
+        if (phone.current) drawerOpen = false;
         deleteId = id;
     }
 
@@ -774,6 +797,7 @@
         if (!deleteId) return;
         const id = deleteId;
         deleteId = null;
+        drawerOpen = false;
         editingEvent = null;
         try {
             const removeEvent: RemoveCalendarEventEvent = {
@@ -997,14 +1021,15 @@
 {/snippet}
 
 {#snippet weekRow(week: string, loaded: CalendarWeek | undefined)}
-    <!-- The week is the row the event panel grows from: all seven days move into the part it leaves free. -->
-    <div class="stor-calendar-week" role="row" data-panel-origin="week-{week}" data-panel-draft={adding && weekStartOf(wholeDay) === week ? wholeDay : undefined} style="--stor-cal-bands: {loaded?.bands.length ?? 0}">
+    <div class="stor-calendar-week" role="row" style="--stor-cal-bands: {loaded?.bands.length ?? 0}">
         {#each weekDays(week) as dayKey, col (dayKey)}
             {@const info = dayInfo(dayKey)}
             {@const cell = loaded?.days[col]}
-            {@const cellItems = cell?.items ?? []}
+            {@const formHere = (placing || landing) && formDay === dayKey}
+            <!-- An event moved in its form leaves its old day at once. -->
+            {@const cellItems = (cell?.items ?? []).filter((item) => !(placing || landing) || formHere || item.sourceKey !== "event" || item.id !== formEventId)}
             {@const cellRanges = loaded && cell ? cell.lanes.map((lane) => loaded.bands[lane].range) : []}
-            {@const drafted = draftDay === dayKey && !cellItems.some((item) => item.sourceKey === "event" && item.id === newEventId)}
+            {@const drafted = formHere && !cellItems.some((item) => item.sourceKey === "event" && item.id === formEventId)}
             {@const chips = drafted ? MAX_DAY_CHIPS - 1 : MAX_DAY_CHIPS}
             {@const hasItems = cellItems.length + cellRanges.length > 0}
             {@const today = dayKey === data.today}
@@ -1019,7 +1044,8 @@
                 class="stor-calendar-day group hover:bg-[var(--stor-surface-hover)]"
                 onclick={() => { if (phone.current) selectDay(dayKey); }}
                 class:stor-calendar-out={outOfMonth}
-                class:stor-calendar-adding={adding && wholeDay === dayKey}
+                class:stor-calendar-adding={placing && formDay === dayKey}
+                data-dialog-origin={placing && formDay === dayKey ? dayKey : undefined}
             >
                 <button
                     type="button"
@@ -1265,55 +1291,60 @@
     </section>
 {/if}
 
-<CommandDrawer show={drawerOpen} title={editingId ? "Edit event" : "Add event"} description="Add a date, an optional time, and anything you want to remember." onClose={() => drawerOpen = false}>
+{#snippet eventForm()}
     <form id={drawerFormId0} class="space-y-4" onsubmit={saveEvent}>
         <Field label="Event title" htmlFor="calendar-event-title" required error={errors.title}>
             <Input id="calendar-event-title" bind:value={draft.title} placeholder="e.g. Project launch" autofocus />
         </Field>
-        <div class="grid gap-3 sm:grid-cols-2">
+        <div class="grid gap-3 sm:grid-cols-2" onfocusout={(event) => { if (inDateField(event.target) && !inDateField(event.relatedTarget)) moveToDay(); }}>
             <Field label="Date" htmlFor="calendar-event-date" required error={errors.eventDate}>
                 <DatePicker id="calendar-event-date" bind:value={draft.eventDate} placeholder="Choose event date" />
             </Field>
-            <Field label="Time" htmlFor="calendar-event-time" hint={phone.current ? "Blank is all day" : "Optional · leave blank for all day"} error={errors.startTime}>
+            <Field label="Time" htmlFor="calendar-event-time" hint="Blank is all day" error={errors.startTime}>
                 <Input id="calendar-event-time" type="time" bind:value={draft.startTime} />
             </Field>
         </div>
         <Switch checked={draft.pinned} label="Pin this event" hint="Show its countdown in the Calendar header" onCheckedChange={(checked) => (draft.pinned = checked)} />
-        {#if phone.current}
-            {#if eventNotesOpen || draft.notes}
-                <Textarea id="calendar-event-notes" bind:value={draft.notes} placeholder="Notes" />
-            {:else}
-                <button type="button" class="flex items-center gap-1 text-sm font-semibold text-[var(--stor-accent-text)]" onclick={() => (eventNotesOpen = true)}>Notes<IconChevronDown class="h-4 w-4" /></button>
-            {/if}
+        {#if eventNotesOpen || draft.notes}
+            <Textarea id="calendar-event-notes" bind:value={draft.notes} placeholder="Notes" aria-label="Notes" />
         {:else}
-            <Field label="Notes" htmlFor="calendar-event-notes" hint="Optional">
-                <Textarea id="calendar-event-notes" bind:value={draft.notes} placeholder="Add details or context" />
-            </Field>
+            <button type="button" class="flex items-center gap-1 text-sm font-semibold text-[var(--stor-accent-text)]" onclick={openNotes}>Notes<IconChevronDown class="h-4 w-4" /></button>
         {/if}
-        </form>
-    {#snippet footer()}
-        <div class="mr-auto">
-            {#if editingId}
-                <Button
-                    variant="ghost"
-                    class="text-[var(--stor-negative)] hover:bg-[var(--stor-negative-soft)] hover:text-[var(--stor-negative)]"
-                    onclick={() => requestDelete(editingId!)}
-                ><IconDelete class="h-4 w-4" />Delete</Button>
-            {/if}
-        </div>
+    </form>
+{/snippet}
 
-        <Button
-            variant="secondary"
-            onclick={() => drawerOpen = false}
-        >Cancel</Button>
+{#snippet eventActions()}
+    <div class="mr-auto">
+        {#if editingId}
+            <Button
+                variant="ghost"
+                class="text-[var(--stor-negative)] hover:bg-[var(--stor-negative-soft)] hover:text-[var(--stor-negative)]"
+                onclick={() => requestDelete(editingId!)}
+            ><IconDelete class="h-4 w-4" />Delete</Button>
+        {/if}
+    </div>
 
-        <Button
-            type="submit"
-            form={drawerFormId0}
-            disabled={saving}
-        >{saving ? "Saving…" : editingId ? "Save changes" : "Add event"}</Button>
-    {/snippet}
-</CommandDrawer>
+    <Button
+        variant="secondary"
+        onclick={() => drawerOpen = false}
+    >Cancel</Button>
+
+    <Button
+        type="submit"
+        form={drawerFormId0}
+        disabled={saving}
+    >{saving ? "Saving…" : editingId ? "Save changes" : "Add event"}</Button>
+{/snippet}
+
+{#if phone.current}
+    <CommandDrawer show={drawerOpen} title={editingId ? "Edit event" : "Add event"} description="Add a date, an optional time, and anything you want to remember." onClose={() => drawerOpen = false} footer={eventActions}>
+        {@render eventForm()}
+    </CommandDrawer>
+{:else}
+    <CommandModal show={drawerOpen} title={editingId ? "Edit event" : "Add event"} onClose={() => drawerOpen = false} footer={eventActions}>
+        {@render eventForm()}
+    </CommandModal>
+{/if}
 
 <CommandConfirmDialog
     show={deleteId !== null}
@@ -1368,7 +1399,7 @@
     .stor-calendar-band {
         display: none;
     }
-    /* What the open panel is about, in its week. */
+    /* What the open form is about, in its day. */
     .stor-calendar-editing {
         background: var(--stor-accent-soft);
         color: var(--stor-accent-text);
@@ -1381,10 +1412,6 @@
         background: var(--stor-surface-raised);
         color: var(--stor-ink);
         box-shadow: var(--stor-elevation-2);
-    }
-    /* Seven days in the free part leave room for the name, not the time. */
-    .stor-calendar-week:global([data-stor-joined]) .stor-calendar-time {
-        display: none;
     }
     /* The weekday names cover the top of the weeks. */
     .stor-calendar-weeks :global(.stor-calendar-scroller) {

@@ -21,6 +21,8 @@ const ROW_HEIGHT = 240;
 const ROOM = 22;
 /** A row at the very end of its list cannot scroll further; the curves then share the little edge there is. */
 const TIGHT_ROOM = 8;
+/** A joined dialog keeps this far from the window's edge. */
+const EDGE = 12;
 const DESKTOP = '(min-width: 1024px)';
 
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -342,7 +344,7 @@ function visibleBox(node: HTMLElement): Box {
 const draftRow = () => [...document.querySelectorAll<HTMLElement>('[data-panel-draft]')].find((node) => node.offsetParent !== null);
 
 /** A row cut by the edge of its list moves just far enough to show whole beside the panel. A draft may be further off. */
-function bringIntoView(row: HTMLElement, panel: Box, anyDistance = false): void {
+function bringIntoView(row: HTMLElement, panel: Box, anyDistance = false, asFarAsPossible = false): void {
     let list = row.parentElement;
     while (list && !(list.scrollHeight > list.clientHeight && /auto|scroll/.test(getComputedStyle(list).overflowY))) list = list.parentElement;
     if (!list) return;
@@ -351,8 +353,8 @@ function bringIntoView(row: HTMLElement, panel: Box, anyDistance = false): void 
     const top = Math.max(clip.top + (Number.parseFloat(getComputedStyle(list).scrollPaddingTop) || 0), panel.top + ROOM);
     const bottom = Math.min(clip.bottom, panel.bottom - ROOM);
     const height = box.bottom - box.top;
-    if (height > bottom - top) return;
-    const by = box.top < top ? box.top - top : box.bottom > bottom ? Math.ceil(box.bottom - bottom) : 0;
+    if (height > bottom - top && !asFarAsPossible) return;
+    const by = box.top < top || height > bottom - top ? box.top - top : box.bottom > bottom ? Math.ceil(box.bottom - bottom) : 0;
     if (by && (anyDistance || Math.abs(by) <= height)) list.scrollBy({ top: by, behavior: 'instant' });
 }
 
@@ -504,60 +506,114 @@ export function joinPanelToRow(anchor: HTMLElement): (() => void) | undefined {
     return end;
 }
 
+/** The control or place an open form belongs to. */
+const formOrigin = () => [...document.querySelectorAll<HTMLElement>('[data-dialog-origin]')].find((node) => node.offsetParent !== null);
+
 /**
- * Attach inside a dialog. A question asked from a panel's footer or a row's menu opens joined to that button instead of
- * in the middle of the window, and so does a form whose button is marked `data-dialog-origin` while it is open, for a new
- * item on a page without rows. Anything else keeps the centred dialog.
+ * Attach inside a dialog. A question asked from a panel's or form's footer or a row's menu opens joined to that button instead of
+ * in the middle of the window. So does a form whose button, or whose place on the page (a calendar day), is marked
+ * `data-dialog-origin` while it is open. When the mark moves to another place, the form goes there. Anything else keeps
+ * the centred dialog.
  */
 export function joinDialog(anchor: HTMLElement): (() => void) | undefined {
     const dialog = anchor.closest<HTMLElement>('.stor-dialog');
     if (!dialog || !matchMedia('(min-width: 768px)').matches || plainEdges()) return;
     const question = dialog.getAttribute('role') === 'alertdialog';
     const asked = originButton && performance.now() - originButton.time <= 1500 && originButton.node.isConnected ? originButton.node : undefined;
-    // A shortcut opens a form without a click on its button.
-    const control = question
-        ? asked && (asked.closest('.stor-drawer-footer') || asked.matches('[aria-haspopup="menu"]')) ? asked : undefined
-        : asked?.hasAttribute('data-dialog-origin') ? asked
-            : [...document.querySelectorAll<HTMLElement>('[data-dialog-origin]')].find((node) => node.offsetParent !== null);
-    if (!control) return;
+    const asker = asked && (asked.closest('.stor-drawer-footer, .stor-dialog > footer') || asked.matches('[aria-haspopup="menu"]')) ? asked : undefined;
     const surface = getComputedStyle(dialog).backgroundColor;
     // A form's button gives up its fill and takes the dialog's ink (recipes.css).
-    if (question && !readable(control, surface)) return;
-    const radius = 16;
-    const tabRadius = tabRadiusOf(control);
-    dialog.dataset.storJoined = question ? '' : 'form';
+    if (question && (!asker || !readable(asker, surface))) return;
+    // A shortcut opens a form without a click on its button.
+    const find = () => question ? asker : asked?.isConnected && asked.hasAttribute('data-dialog-origin') ? asked : formOrigin();
     const overlay = dialog.previousElementSibling?.classList.contains('stor-backdrop') ? dialog.previousElementSibling as HTMLElement : null;
-    if (overlay) overlay.dataset.storJoined = '';
-    const joint = new Joint(dialog, dialog, 'menu', surface);
-    const place = () => {
-        if (!control.isConnected || dialog.dataset.state === 'closed') return;
-        const tab = boxOf(control);
-        const width = dialog.offsetWidth;
+    const radius = question ? 16 : 20;
+    let control: HTMLElement | undefined;
+    let spot: string | null = null;
+    let side: Side = 'above';
+    let tabRadius = 0;
+    let windowSize = '';
+    let joint: Joint | undefined;
+    let stop = () => {};
+    let ended = false;
+
+    /** Chooses the side of the control that has room, scrolling its list when neither has. */
+    const settle = (node: HTMLElement) => {
+        windowSize = `${innerWidth} ${innerHeight}`;
+        dialog.style.removeProperty('--stor-joint-height');
         const height = dialog.offsetHeight;
-        const above = tab.top - height > 12;
-        // Line up with whichever edge of the button leaves room.
-        const left = tab.left + width <= innerWidth - 12 ? tab.left : Math.max(12, tab.right - width);
-        const top = above ? tab.top - height : Math.min(tab.bottom, innerHeight - height - 12);
+        const floor = innerHeight - EDGE;
+        if (!question) bringIntoView(node, { left: 0, right: innerWidth, top: EDGE - ROOM, bottom: floor + ROOM }, true);
+        let tab = boxOf(node);
+        const above = tab.top - height >= EDGE;
+        const below = tab.bottom + height <= floor;
+        side = above && (question || !below) ? 'below' : 'above';
+        if (!question && !above && !below) {
+            bringIntoView(node, { left: 0, right: innerWidth, top: EDGE - ROOM, bottom: floor - height + ROOM }, true, true);
+            tab = boxOf(node);
+        }
+        const room = side === 'below' ? tab.top - EDGE : floor - tab.bottom;
+        if (!question && height > room) dialog.style.setProperty('--stor-joint-height', `${Math.max(240, round(room))}px`);
+    };
+    const place = () => {
+        if (ended || dialog.dataset.state === 'closed') return;
+        const next = find();
+        // Its new place can take a moment to load; the form waits where it is.
+        if (!next?.isConnected) return;
+        const value = next.getAttribute('data-dialog-origin');
+        if (next !== control || value !== spot) {
+            const moved = Boolean(control) && value !== spot;
+            joint?.leave();
+            if (control) releaseControl(control);
+            control = next;
+            spot = value;
+            tabRadius = tabRadiusOf(control);
+            dialog.dataset.storJoined = question ? '' : 'form';
+            if (overlay) overlay.dataset.storJoined = '';
+            settle(control);
+            joint = new Joint(dialog, dialog, 'menu', surface);
+            stop();
+            stop = follow([dialog, control], place);
+            // It appears in its new place; it does not travel across the page.
+            if (moved && !matchMedia('(prefers-reduced-motion: reduce)').matches) dialog.animate({ opacity: [0, 1] }, { duration: motion.fade, easing: 'ease-out' });
+        } else if (windowSize !== `${innerWidth} ${innerHeight}`) settle(control);
+        let tab = boxOf(control);
+        const width = dialog.offsetWidth;
+        let height = dialog.offsetHeight;
+        // A form that grew must not cover the place it hangs from.
+        if (!question && (side === 'below' ? tab.top - height < EDGE - 1 : tab.bottom + height > innerHeight - EDGE + 1)) {
+            settle(control);
+            tab = boxOf(control);
+            height = dialog.offsetHeight;
+        }
+        // Line up with whichever edge of the control leaves room.
+        const left = tab.left + width <= innerWidth - EDGE ? tab.left : Math.max(EDGE, tab.right - width);
+        const top = side === 'below' ? tab.top - height : Math.min(tab.bottom, innerHeight - height - EDGE);
         dialog.style.setProperty('--stor-joint-left', `${round(left)}px`);
         dialog.style.setProperty('--stor-joint-top', `${round(top)}px`);
-        const side: Side = above ? 'below' : 'above';
         markControl(control, side, tabRadius);
-        joint.draw(tab, { left, top, right: left + width, bottom: top + height }, side, tabRadius, radius);
+        joint!.draw(tab, { left, top, right: left + width, bottom: top + height }, side, tabRadius, radius);
     };
-    place();
-    const stop = follow([dialog, control], place);
-    let ended = false;
     const end = () => {
         if (ended) return;
         ended = true;
         stop();
         state.disconnect();
-        joint.leave();
-        releaseControl(control);
+        places?.disconnect();
+        cancelAnimationFrame(looking);
+        joint?.leave();
+        if (control) releaseControl(control);
     };
     const state = new MutationObserver(() => {
         if (dialog.hasAttribute('data-ending-style') || dialog.dataset.state === 'closed') end();
     });
     state.observe(dialog, { attributes: true, attributeFilter: ['data-state', 'data-ending-style'] });
+    let looking = 0;
+    const places = question ? undefined : new MutationObserver(() => {
+        cancelAnimationFrame(looking);
+        looking = requestAnimationFrame(place);
+    });
+    places?.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-dialog-origin'] });
+    place();
     return end;
 }
