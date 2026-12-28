@@ -427,7 +427,8 @@ html[data-theme="dark"] .stor-joint { filter: drop-shadow(0 0 .5px rgba(255, 244
 /* A question joined to the button that asked it, or a short form to the button that opened it. */
 .stor-dialog[data-stor-joined] {
     inset: auto; left: var(--stor-joint-left); top: var(--stor-joint-top); width: min(21rem, calc(100vw - 24px));
-    translate: none; transform: none; border-radius: 16px;
+    /* Undoes the centring of Modal and ConfirmDialog. The build drops `translate: none` beside `transform: none`. */
+    --tw-translate-x: 0px; --tw-translate-y: 0px; transform: none; border-radius: 16px;
     transition: opacity var(--stor-dur-2) var(--stor-ease-out);
 }
 .stor-dialog[data-stor-joined] > header { padding: 16px 18px 4px; }

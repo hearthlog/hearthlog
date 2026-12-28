@@ -498,6 +498,7 @@ A place on the page can carry the mark too: Calendar's form grows out of its day
 Give the mark the place as its value and move it when the date is settled, not at every key; the form follows. `ConfirmDialog` joins
 the button in a panel's or form's footer, or the row menu, that asked. Phones keep bottom
 sheets, centred questions and no draft row; forced colours and more contrast keep separate, outlined surfaces.
+Look at a joined surface in a production build too: the build may merge or drop declarations that the dev server keeps.
 
 Layout, type, and motion tokens live in `packages/ui/src/styles/base.css` `:root`:
 `--stor-section-gap`, `--stor-panel-padding`, `--stor-panel-radius`,
