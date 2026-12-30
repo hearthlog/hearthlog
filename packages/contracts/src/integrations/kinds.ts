@@ -3,8 +3,9 @@
  * example) that append events to one Ledger log through the frontend Worker.
  *
  * Shared by the Worker and the tenant scripts, so it stays free of Svelte,
- * `$app` and Worker globals. Each kind is a narrow typed write; a kind never
- * exposes a generic append.
+ * `$app` and Worker globals. Each kind is a narrow typed write. Only a kind
+ * whose manifest entry says `log: true` may read its log and add its module's
+ * events itself, see `log.ts`.
  */
 
 import type { FeatureId } from '../features/registry.js';

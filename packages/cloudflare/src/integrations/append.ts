@@ -2,7 +2,7 @@ import type { ServiceAppend } from "@hearthlog/contracts";
 import { IntegrationRequestError } from "@hearthlog/contracts/integrations/service";
 
 /** Highest replay version this Worker understands; a log with restores still accepts it. */
-const REPLAY_VERSION = "2";
+export const REPLAY_VERSION = "2";
 const MAX_ATTEMPTS = 3;
 
 export interface AppendEnv {
