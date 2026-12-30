@@ -258,7 +258,7 @@ export function renderCatalog(modules: readonly LoadedModule[], entityDefinition
         "",
         `export type ModuleIntegrationKind = ${integrationKinds.length ? integrationKinds.map((entry) => JSON.stringify(entry.kind)).join(" | ") : "never"};`,
         "",
-        `export const MODULE_INTEGRATION_KINDS: ReadonlyArray<{ kind: ModuleIntegrationKind; feature: ModuleFeatureId }> = ${JSON.stringify(integrationKinds, null, 4)} as ReadonlyArray<{ kind: ModuleIntegrationKind; feature: ModuleFeatureId }>;`,
+        `export const MODULE_INTEGRATION_KINDS: ReadonlyArray<{ kind: ModuleIntegrationKind; feature: ModuleFeatureId; log?: boolean }> = ${JSON.stringify(integrationKinds, null, 4)} as ReadonlyArray<{ kind: ModuleIntegrationKind; feature: ModuleFeatureId; log?: boolean }>;`,
         "",
         `export const MODULE_ENTITY_DEFINITIONS: readonly EntityDefinition[] = ${JSON.stringify(entityDefinitions, null, 4)};`,
         "",

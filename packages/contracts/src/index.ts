@@ -142,8 +142,12 @@ export interface ModuleManifest {
     refreshKeys?: string[];
     /** AI decision capabilities the module implements (`ServerModule.ai`), by id. */
     aiCapabilities?: string[];
-    /** Service integration kinds the module implements (`ServerModule.integrations`), each needing one of its features. */
-    integrationKinds?: Array<{ kind: string; feature: string }>;
+    /**
+     * Service integration kinds the module implements (`ServerModule.integrations`), each needing one of its features.
+     * `log` is for an app that does the module's work outside the browser: it may read the one log that the site
+     * configures for it, all modules' events included, and add events of this module. Its messages may be larger too.
+     */
+    integrationKinds?: Array<{ kind: string; feature: string; log?: boolean }>;
     /** Browser code the app runs at startup for tenants that enable the module (`export function start()`). */
     startup?: string;
     /** A browser file exporting `attention` (an `AttentionContribution`): navigation badges and figures, and native reminders. */
@@ -634,8 +638,9 @@ export function validateManifest(value: unknown, source = 'hearthlog.module.json
     }
     for (const capability of (manifest.aiCapabilities ?? []) as unknown[]) text(`${id} aiCapabilities`, capability, /^[a-z][a-z0-9-]*$/);
     for (const [index, raw] of ((manifest.integrationKinds ?? []) as unknown[]).entries()) {
-        const kind = keys(`${id} integrationKinds[${index}]`, raw, ['kind', 'feature']);
+        const kind = keys(`${id} integrationKinds[${index}]`, raw, ['kind', 'feature', 'log']);
         text(`${id} integrationKinds[${index}] kind`, kind.kind, /^[a-z][a-z0-9-]*$/);
+        if (kind.log !== undefined && typeof kind.log !== 'boolean') fail(id, `integration kind "${String(kind.kind)}": log must be a boolean`);
         if (!featureIds.includes(kind.feature as string)) fail(id, `integration kind "${String(kind.kind)}" needs an unknown feature`);
     }
     if (manifest.server !== undefined) {
