@@ -76,9 +76,12 @@ function checkModuleBindings(
             problems.push(`${label}: binds ${binding}, which none of its modules declare`);
         }
     }
-    for (const { binding, service } of expected.services) {
-        if (config.services.find((entry) => entry.binding === binding)?.service !== service) {
+    for (const { binding, service, entrypoint } of expected.services) {
+        const bound = config.services.find((entry) => entry.binding === binding);
+        if (bound?.service !== service) {
             problems.push(`${label}: ${binding} service should be ${service}`);
+        } else if (bound.entrypoint !== entrypoint) {
+            problems.push(`${label}: ${binding} entrypoint should be ${entrypoint ?? "the default one"}`);
         }
     }
     const wantedServices = new Set(expected.services.map((entry) => entry.binding));
