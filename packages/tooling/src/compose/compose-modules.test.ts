@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { findCollisions, ManifestError, moduleSettingPlaceholder, moduleSettingProblem, validateManifest, type ModuleManifest } from '@hearthlog/contracts';
+import { bindingSettings, findCollisions, ManifestError, moduleSettingPlaceholder, moduleSettingProblem, validateManifest, type ModuleManifest } from '@hearthlog/contracts';
 
 import { coreNamesNoDomain, directGeneratedImports, moduleImportProblem } from '../check/check-modules.js';
 import { loadModules, modulesForFeatures, renderRoute, renderGatewayEntry, renderGatewayModules } from './compose-modules.js';
@@ -56,6 +56,28 @@ test('a service binding is named by one module setting, and nothing else', () =>
     )), ManifestError);
     assert.equal(moduleSettingProblem({ format: 'worker-name' }, 'kal-api'), null);
     assert.equal(moduleSettingProblem({ format: 'worker-name' }, 'https://kal.example'), 'must be a Worker name');
+});
+
+test('a service may name its entrypoint by a second setting', () => {
+    const server = (bindings: unknown[], vars: NonNullable<ModuleManifest['server']>['vars'] = []) =>
+        manifest({ server: { entry: './src/server/index.ts', bindings: bindings as NonNullable<ModuleManifest['server']>['bindings'], vars } });
+    const vault = { binding: 'VAULT', type: 'service', setting: 'vaultWorker', entrypointSetting: 'vaultEntrypoint', optional: true } as const;
+    assert.doesNotThrow(() => validateManifest(server([vault])));
+    for (const invalid of [
+        [{ ...vault, entrypointSetting: 'vaultWorker' }],
+        [{ ...vault, entrypointSetting: 'Bad Name' }],
+        [{ ...vault, optional: 'yes' }],
+        [vault, { binding: 'OTHER', type: 'service', setting: 'vaultEntrypoint' }],
+        [{ binding: 'FILES', type: 'r2', resource: 'filesBucket', entrypointSetting: 'x' }],
+    ]) assert.throws(() => validateManifest(server(invalid)), ManifestError, JSON.stringify(invalid));
+    assert.throws(() => validateManifest(server([vault], [{ name: 'VAULT_NAME', setting: 'vaultEntrypoint' }])), ManifestError);
+    assert.deepEqual(bindingSettings([vault, { binding: 'IMAGES', type: 'images' }]), [
+        { setting: 'vaultWorker', format: 'worker-name', optional: true },
+        { setting: 'vaultEntrypoint', format: 'worker-entrypoint', optional: true },
+    ]);
+    assert.equal(moduleSettingProblem({ format: 'worker-entrypoint' }, 'Vault_stash'), null);
+    assert.match(moduleSettingProblem({ format: 'worker-entrypoint' }, 'default') ?? '', /entrypoint/);
+    assert.match(moduleSettingProblem({ format: 'worker-entrypoint' }, 'Vault stash') ?? '', /entrypoint/);
 });
 
 test('module SQLite Durable Objects are validated, exported, and cannot claim another module or core export', () => {
@@ -205,6 +227,6 @@ test('module setting formats accept only values of their shape', () => {
     assert.match(moduleSettingProblem({ values: ['0', '1'] }, 'true') ?? '', /one of/);
     assert.match(moduleSettingProblem({}, ' ') ?? '', /non-empty/);
     assert.equal(moduleSettingPlaceholder({ values: ['0', '1'] }), '0');
-    for (const format of ['text', 'https-origin', 's3-bucket', 's3-region', 'worker-name'] as const) assert.equal(moduleSettingProblem({ format }, moduleSettingPlaceholder({ format })), null);
+    for (const format of ['text', 'https-origin', 's3-bucket', 's3-region', 'worker-name', 'worker-entrypoint'] as const) assert.equal(moduleSettingProblem({ format }, moduleSettingPlaceholder({ format })), null);
 });
 

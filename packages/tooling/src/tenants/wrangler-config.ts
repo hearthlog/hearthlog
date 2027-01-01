@@ -11,7 +11,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
-import { GATEWAY_CRONS, moduleSettingProblem, type ModuleManifest } from "@hearthlog/contracts";
+import { GATEWAY_CRONS, moduleSettingProblem, type ModuleManifest, type ModuleSettingFormat } from "@hearthlog/contracts";
 
 import { WRANGLER_BASE, workerRouting } from "./wrangler-base.js";
 import { gatewayEntryPath, loadModules, modulesForFeatures } from "../compose/compose-modules.js";
@@ -111,46 +111,57 @@ export function siteWorkerFirst(features: readonly string[]): string[] {
  * A `resource` names a key of the tenant's infrastructure; a `setting` names a key of the module's block in
  * `infrastructure.moduleSettings`, checked against the format the manifest declares.
  */
-export function moduleBindings(
-    features: readonly string[],
-    infrastructure: InfrastructureDefinition,
-): {
+export function moduleBindings(features: readonly string[], infrastructure: InfrastructureDefinition): WorkerBindings {
+    return manifestBindings(modulesForFeatures(loadModules(), features).map(({ manifest }) => manifest), infrastructure);
+}
+
+export interface WorkerBindings {
     r2: Array<{ binding: string; bucket_name: string }>;
-    services: Array<{ binding: string; service: string }>;
+    services: Array<{ binding: string; service: string; entrypoint?: string }>;
     images: boolean;
     vars: Record<string, string>;
-} {
+}
+
+/** `moduleBindings` of the given manifests. */
+export function manifestBindings(manifests: readonly ModuleManifest[], infrastructure: InfrastructureDefinition): WorkerBindings {
     const keyed = infrastructure as unknown as Record<string, string | undefined>;
     const lookup = (resource: string): string => {
         const value = keyed[resource];
         if (!value) throw new Error(`The infrastructure has no "${resource}"`);
         return value;
     };
-    const result = {
-        r2: [] as Array<{ binding: string; bucket_name: string }>,
-        services: [] as Array<{ binding: string; service: string }>,
-        images: false,
-        vars: {} as Record<string, string>,
-    };
-    for (const { manifest } of modulesForFeatures(loadModules(), features)) {
+    const result: WorkerBindings = { r2: [], services: [], images: false, vars: {} };
+    for (const manifest of manifests) {
         const server = manifest.server;
         if (!server) continue;
         const settings = infrastructure.moduleSettings?.[manifest.id] ?? {};
         const declared = new Set<string>();
+        const named = (setting: string, format: ModuleSettingFormat, optional = false): string | undefined => {
+            declared.add(setting);
+            const value = settings[setting];
+            const label = `moduleSettings.${manifest.id}.${setting}`;
+            if (value === undefined) {
+                if (optional) return undefined;
+                throw new TenantConfigError(`${label} is required by ${manifest.id}`);
+            }
+            const problem = moduleSettingProblem({ format }, value);
+            if (problem) throw new TenantConfigError(`${label} ${problem}`);
+            return value;
+        };
         for (const binding of server.bindings ?? []) {
             if (binding.type === "r2") result.r2.push({ binding: binding.binding, bucket_name: lookup(binding.resource) });
             else if (binding.type === "images") result.images = true;
             else if (binding.type === "service") {
-                declared.add(binding.setting);
-                const value = settings[binding.setting];
-                const label = `moduleSettings.${manifest.id}.${binding.setting}`;
-                if (value === undefined) {
-                    if (binding.optional) continue;
-                    throw new TenantConfigError(`${label} is required by ${manifest.id}`);
+                const service = named(binding.setting, "worker-name", binding.optional);
+                // An entrypoint without its Worker is a mistake too, unless neither is set.
+                const entrypoint = binding.entrypointSetting
+                    ? named(binding.entrypointSetting, "worker-entrypoint", service === undefined)
+                    : undefined;
+                if (service === undefined) {
+                    if (entrypoint !== undefined) throw new TenantConfigError(`moduleSettings.${manifest.id}.${binding.setting} is required with ${binding.entrypointSetting}`);
+                    continue;
                 }
-                const problem = moduleSettingProblem({ format: "worker-name" }, value);
-                if (problem) throw new TenantConfigError(`${label} ${problem}`);
-                result.services.push({ binding: binding.binding, service: value });
+                result.services.push({ binding: binding.binding, service, ...(entrypoint ? { entrypoint } : {}) });
             }
         }
         for (const variable of server.vars ?? []) {

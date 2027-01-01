@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { FEATURES } from "@hearthlog/contracts/features/registry";
 import { AI_CAPABILITIES } from "@hearthlog/contracts/ai/capabilities";
 import { INTEGRATION_ID_PATTERN, INTEGRATION_KINDS } from "@hearthlog/contracts/integrations/kinds";
-import type { ModuleSettingFormat } from "@hearthlog/contracts";
+import { bindingSettings, type ModuleSettingFormat } from "@hearthlog/contracts";
 import { loadModules } from "../compose/compose-modules.js";
 import { DEVELOPER_PATH, REPOSITORY_ROOT } from "./tenant-config.js";
 
@@ -160,7 +160,7 @@ export function buildTenantSchema(): Record<string, unknown> {
 function moduleSettingsSchema(): Record<string, unknown> {
     const properties: Record<string, unknown> = {};
     for (const { manifest } of loadModules()) {
-        const settings = (manifest.server?.vars ?? []).filter((variable) => "setting" in variable);
+        const settings = [...(manifest.server?.vars ?? []).filter((variable) => "setting" in variable), ...bindingSettings(manifest.server?.bindings)];
         if (!settings.length) continue;
         properties[manifest.id] = {
             type: "object",
@@ -182,6 +182,8 @@ function settingSchema(variable: { format?: ModuleSettingFormat; values?: string
         case "https-origin": return httpsOrigin;
         case "s3-bucket": return { type: "string", pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" };
         case "s3-region": return { type: "string", pattern: "^[a-z0-9-]+$" };
+        case "worker-name": return { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,62}$" };
+        case "worker-entrypoint": return { type: "string", pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" };
         default: return nonEmptyString;
     }
 }
