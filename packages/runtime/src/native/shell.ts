@@ -16,6 +16,8 @@ export interface ShellInfo {
     readonly kind: ShellKind;
     readonly site: string;
     readonly version: number;
+    /** The shell code the app was built from; missing in apps built before it was reported. */
+    readonly revision?: string;
     /** Mac: points the window buttons take, so the sidebar can leave exactly that much room. */
     readonly lights?: number;
 }
@@ -42,7 +44,9 @@ export interface ShellReminder {
 export type ShellEvent =
     | { type: 'navigate'; path: string }
     | { type: 'toggle-sidebar' }
-    | { type: 'resume' };
+    | { type: 'resume' }
+    /** Mac: the window is behind another app. The page stays awake until the promises given to `waitUntil` settle. */
+    | { type: 'background'; waitUntil(work: Promise<unknown>): void };
 
 export const SHELL_EVENT = 'stor-shell';
 

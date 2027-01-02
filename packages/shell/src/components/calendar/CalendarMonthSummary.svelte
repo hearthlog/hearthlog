@@ -15,6 +15,7 @@
         counts,
         sourceLabel,
         loading = false,
+        surface = true,
         class: className = "",
     }: {
         year: number;
@@ -24,6 +25,8 @@
         counts: CalendarSourceCounts;
         sourceLabel: (sourceKey: string) => string;
         loading?: boolean;
+        /** Render inside a floating card (`stor-panel`); false when already inside a popover or sheet. */
+        surface?: boolean;
         class?: string;
     } = $props();
 
@@ -45,7 +48,7 @@
     }
 </script>
 
-<section class={cn("stor-panel p-[var(--stor-panel-padding)]", className)} aria-label="Month summary">
+<section class={cn(surface ? "stor-panel p-[var(--stor-panel-padding)]" : "min-w-0", className)} aria-label="Month summary">
     <div class="stor-metric">
         <p class="stor-metric-label">Working days</p>
         <p class="stor-metric-value tabular-nums" data-testid="calendar-working-days">{formatNumber(summary.workingDays)}</p>

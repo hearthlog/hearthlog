@@ -213,7 +213,7 @@
             {/each}
         </ul>
         {#if errorMessage}
-            <div class="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{errorMessage}</div>
+            <div class="mt-3 rounded-xl bg-[var(--stor-negative-soft)] px-3 py-2 text-sm text-[var(--stor-negative)]" role="alert">{errorMessage}</div>
         {/if}
     {/if}
 

@@ -9,6 +9,7 @@ declare global {
 		commit: string;
 		branch: string;
 		dirty: boolean;
+		macShell: string | null;
 	};
 	interface Window {
 		__storE2E?: import('@hearthlog/runtime/testing/e2e-seed.js').StorE2ESeedApi;

@@ -12,6 +12,7 @@
         getLocalTimeZone,
         type DateValue,
     } from "@internationalized/date";
+    import type { Snippet } from "svelte";
     import { cn } from "../../utils/cn.js";
     import IconCalendar from "~icons/mdi/calendar-month-outline";
     import IconChevronLeft from "~icons/mdi/chevron-left";
@@ -35,6 +36,7 @@
         triggerClass = "",
         contentClass = "",
         onValueChange = () => {},
+        trigger,
     }: {
         value?: string;
         id?: string;
@@ -48,6 +50,8 @@
         triggerClass?: string;
         contentClass?: string;
         onValueChange?: (value: string) => void;
+        /** Draws the control as one button that opens the calendar, styled by `triggerClass`, in place of the field. */
+        trigger?: Snippet;
     } = $props();
 
     let pickerValue = $derived(parsePickerValue(value, granularity));
@@ -101,7 +105,8 @@
     function toInputValue(nextValue: DateValue | undefined) {
         if (!nextValue) return "";
         if (granularity === "minute" && nextValue instanceof CalendarDateTime) {
-            return `${nextValue.year}-${pad(nextValue.month)}-${pad(nextValue.day)}T${pad(nextValue.hour)}:${pad(nextValue.minute)}`;
+            // A year being typed passes through 2, 20 and 202; without its zeros it would not parse and clear the field.
+            return `${String(nextValue.year).padStart(4, "0")}-${pad(nextValue.month)}-${pad(nextValue.day)}T${pad(nextValue.hour)}:${pad(nextValue.minute)}`;
         }
         return nextValue.toString().slice(0, 10);
     }
@@ -182,61 +187,65 @@
     fixedWeeks
     calendarLabel={placeholder || "Choose date"}
 >
-    <div
-        data-disabled={disabled ? "" : undefined}
-        class={cn(
-            "stor-field-control flex min-w-0 w-full items-center text-base sm:text-sm",
-            className,
-        )}
-    >
-        <BitsDatePicker.Input
-            id={id || undefined}
-            {name}
-            data-date-value={value}
+    {#if trigger}
+        <BitsDatePicker.Trigger class={triggerClass} data-date-value={value}>{@render trigger()}</BitsDatePicker.Trigger>
+    {:else}
+        <div
+            data-disabled={disabled ? "" : undefined}
             class={cn(
-                "flex h-11 fine:h-9 min-w-0 flex-1 items-center gap-0.5 px-3 py-2.5 fine:py-1.5 outline-none",
-                granularity === "minute"
-                    ? "flex-wrap gap-y-0.5"
-                    : "overflow-hidden whitespace-nowrap",
+                "stor-field-control flex min-w-0 w-full items-center text-base sm:text-sm",
+                className,
             )}
         >
-            {#snippet children({ segments })}
-                {#each segments as segment}
-                    <BitsDatePicker.Segment
-                        part={segment.part}
-                        class={segmentClass(segment.part)}
-                    >
-                        {segment.value}
-                    </BitsDatePicker.Segment>
-                {/each}
-            {/snippet}
-        </BitsDatePicker.Input>
-
-        {#if hasValue && !disabled && clearable}
-            <button
-                type="button"
-                class="mr-1 flex h-9 w-9 fine:h-7 fine:w-7 shrink-0 items-center justify-center rounded-lg text-[var(--stor-muted-text)] transition hover:bg-[var(--stor-surface-hover)] hover:text-[var(--stor-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)]"
-                aria-label={granularity === "minute"
-                    ? "Clear date and time"
-                    : "Clear date"}
-                onclick={clearValue}
+            <BitsDatePicker.Input
+                id={id || undefined}
+                {name}
+                data-date-value={value}
+                class={cn(
+                    "flex h-11 fine:h-9 min-w-0 flex-1 items-center gap-0.5 px-3 py-2.5 fine:py-1.5 outline-none",
+                    granularity === "minute"
+                        ? "flex-wrap gap-y-0.5"
+                        : "overflow-hidden whitespace-nowrap",
+                )}
             >
-                <IconClose class="h-4 w-4" />
-            </button>
+                {#snippet children({ segments })}
+                    {#each segments as segment}
+                        <BitsDatePicker.Segment
+                            part={segment.part}
+                            class={segmentClass(segment.part)}
+                        >
+                            {segment.value}
+                        </BitsDatePicker.Segment>
+                    {/each}
+                {/snippet}
+            </BitsDatePicker.Input>
+
+            {#if hasValue && !disabled && clearable}
+                <button
+                    type="button"
+                    class="mr-1 flex h-9 w-9 fine:h-7 fine:w-7 shrink-0 items-center justify-center rounded-lg text-[var(--stor-muted-text)] transition hover:bg-[var(--stor-surface-hover)] hover:text-[var(--stor-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)]"
+                    aria-label={granularity === "minute"
+                        ? "Clear date and time"
+                        : "Clear date"}
+                    onclick={clearValue}
+                >
+                    <IconClose class="h-4 w-4" />
+                </button>
         {/if}
 
-        <BitsDatePicker.Trigger
-            class={cn(
-                "mr-1 flex h-9 w-9 fine:h-7 fine:w-7 shrink-0 items-center justify-center rounded-lg text-[var(--stor-muted-text)] transition hover:bg-[var(--stor-surface-hover)] hover:text-[var(--stor-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] disabled:cursor-not-allowed disabled:opacity-50",
-                triggerClass,
-            )}
-            aria-label={granularity === "minute"
-                ? "Open date and time picker"
-                : "Open date picker"}
-        >
-            <IconCalendar class="h-4 w-4" />
-        </BitsDatePicker.Trigger>
-    </div>
+            <BitsDatePicker.Trigger
+                class={cn(
+                    "mr-1 flex h-9 w-9 fine:h-7 fine:w-7 shrink-0 items-center justify-center rounded-lg text-[var(--stor-muted-text)] transition hover:bg-[var(--stor-surface-hover)] hover:text-[var(--stor-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] disabled:cursor-not-allowed disabled:opacity-50",
+                    triggerClass,
+                )}
+                aria-label={granularity === "minute"
+                    ? "Open date and time picker"
+                    : "Open date picker"}
+            >
+                <IconCalendar class="h-4 w-4" />
+            </BitsDatePicker.Trigger>
+        </div>
+    {/if}
 
     <BitsDatePicker.Portal>
         <BitsDatePicker.Content

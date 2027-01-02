@@ -7,7 +7,10 @@
  * without the lock being regenerated. That makes a release reviewable: the
  * lock diff names every module whose contract moved.
  *
- * Usage: pnpm lock:modules [--check]
+ * It reads the tenant configuration, which knows only the features in the generated catalog, so `pnpm lock:modules`
+ * and `hearthlog lock` write the catalog of every installed module before they start it.
+ *
+ * Usage: pnpm lock:modules, or hearthlog lock [--check] (which reads the generated files as they are)
  */
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";

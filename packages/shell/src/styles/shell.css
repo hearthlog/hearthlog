@@ -97,6 +97,8 @@
 }
 
 .stor-mobile-action > button { width: auto; height: 100%; min-height: 44px; padding-inline: 18px; border-radius: 999px; box-shadow: var(--stor-shadow-md); }
+.stor-mobile-action[data-layout="bar"] { left: 12px; height: 52px; }
+.stor-mobile-action[data-layout="bar"] > :is(button, a) { width: 100%; height: 100%; border-radius: 16px; }
 
 /* The tab bar is glass (`.stor-glass-strong` in its markup, which also turns it solid where needed); this is its
    shape. The selected tab's icon sits in the droplet. */
@@ -153,6 +155,9 @@ body:has([data-stor-drawer]) .stor-mobile-fab { visibility: hidden; }
     body:has(.stor-mobile-action, .stor-mobile-fab) .stor-last-change-wrap {
         bottom: calc(var(--stor-mobile-bottom-inset) + var(--stor-mobile-nav-height) + var(--stor-mobile-action-height) + 2 * var(--stor-mobile-stack-gap));
     }
+    body:has(.stor-mobile-action[data-layout="bar"]) .stor-last-change-wrap {
+        bottom: calc(var(--stor-mobile-bottom-inset) + var(--stor-mobile-nav-height) + 52px + 2 * var(--stor-mobile-stack-gap));
+    }
     body:has([data-stor-drawer], [role="dialog"], [role="alertdialog"]) .stor-last-change-wrap { visibility: hidden; }
 }
 
@@ -177,7 +182,20 @@ body:has([data-stor-drawer]) .stor-mobile-fab { visibility: hidden; }
 
 @media (max-width: 767px) {
     /* While its list moves, the page action shrinks to its icon; it is an overlay, so nothing resizes. */
-    .stor-mobile-action[data-moving] .stor-action-label { display: none; }
+    html:not([data-stor-motion]) .stor-mobile-action[data-moving] .stor-action-label { display: none; }
+    html[data-stor-motion] .stor-mobile-action[data-layout="pill"] > button:has(.stor-action-label) {
+        flex-direction: row-reverse;
+        padding-inline-end: 12px;
+        transition: padding-inline var(--stor-dur-2) var(--stor-ease-out), gap var(--stor-dur-2) var(--stor-ease-out);
+    }
+    html[data-stor-motion] .stor-mobile-action[data-layout="pill"] .stor-action-label {
+        white-space: nowrap;
+        overflow: hidden;
+        max-width: var(--stor-label-size, 16rem);
+        transition: max-width var(--stor-dur-2) var(--stor-ease-out), opacity var(--stor-dur-1) ease;
+    }
+    html[data-stor-motion] .stor-mobile-action[data-layout="pill"][data-moving] > button:has(.stor-action-label) { gap: 0; min-width: 44px; }
+    html[data-stor-motion] .stor-mobile-action[data-layout="pill"][data-moving] .stor-action-label { max-width: 0; opacity: 0; }
     .stor-mobile-action[data-moving] > button { padding-inline: 12px; }
 }
 
@@ -203,13 +221,11 @@ body:has([data-stor-drawer]) .stor-mobile-fab { visibility: hidden; }
     }
 }
 
-.stor-calendar-layout { display: grid; align-items: start; min-width: 0; gap: var(--stor-section-gap); }
+.stor-calendar-layout { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; }
 
-.stor-calendar-agendas { display: grid; min-width: 0; gap: var(--stor-section-gap); }
+/* The weeks scroll endlessly inside the single full-width sheet at every viewport. */
 
-/* The weeks scroll endlessly inside the panel; on smaller screens the page scrolls around it. */
-
-.stor-calendar-panel { display: flex; height: min(34rem, 70dvh); min-height: 0; flex-direction: column; }
+.stor-calendar-panel { display: flex; min-height: 0; flex: 1; flex-direction: column; }
 
 .stor-calendar-grid { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }
 
@@ -221,47 +237,28 @@ body:has([data-stor-drawer]) .stor-mobile-fab { visibility: hidden; }
 
 .stor-calendar-scroller::-webkit-scrollbar { display: none; }
 
-.stor-calendar-day { position: relative; min-width: 0; min-height: 64px; border-radius: 14px; padding: 0 1px 6px; transition: background-color var(--stor-dur-2) ease; }
+.stor-calendar-day { position: relative; min-width: 0; min-height: 110px; border-radius: 14px; padding: 4px; transition: background-color var(--stor-dur-2) ease; }
 
 /* Days outside the month in view sit on the muted fill in faint text, so the weeks still read as a month. Today is an ember dot under its number. */
 
 .stor-calendar-out { background: var(--stor-surface-muted); }
-.stor-calendar-out > * { opacity: .6; }
+.stor-calendar-out > * { opacity: .68; }
 .stor-calendar-date { position: relative; }
-.stor-calendar-date[data-today]::after { content: ""; position: absolute; bottom: -7px; left: 50%; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--stor-now); }
+.stor-calendar-date[data-today]::after { content: ""; position: absolute; bottom: -7px; left: 50%; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 999px; background: var(--stor-now); }
 
-.stor-calendar-select { min-height: 44px; justify-content: center; }
-
-/* A phone shows about five weeks, so the selected day's agenda starts on the first screen
-   and there is page left to scroll by that is not the endless grid. */
-
-@media (max-width: 639px) { .stor-calendar-panel { height: min(23rem, 56dvh); } .stor-calendar-day { min-height: 56px; } }
+.stor-calendar-select { min-height: 40px; justify-content: flex-start; }
 
 /* Phones: the month grid is the page and its only scroller; weeks are tall enough to name their events. */
 
 @media (max-width: 767px) {
     .stor-calendar-page { display: flex; height: 100%; flex-direction: column; }
-    .stor-calendar-layout { display: flex; min-height: 0; flex: 1; flex-direction: column; align-items: stretch; }
-    .stor-calendar-agendas { display: none; }
-    .stor-calendar-panel { height: auto; min-height: 0; flex: 1; }
     .stor-calendar-day { min-height: 104px; height: 104px; overflow: hidden; border-radius: 10px; padding: 2px 1px 0; }
-    .stor-calendar-select { min-height: 30px; }
+    .stor-calendar-select { min-height: 30px; justify-content: center; }
     /* Names keep every letter they can: no ellipsis eating the last ones in a 50 px day. */
     .stor-calendar-day .truncate { text-overflow: clip; }
     /* The day card lists its agenda as plain rows. */
     [data-calendar-peek] a, [data-calendar-peek] button.flex { border-color: transparent; padding-inline: 4px; }
     [data-calendar-peek] a .text-xs::first-letter { text-transform: uppercase; }
-}
-
-/* The month row is the whole heading: the grid follows it closely. */
-@media (min-width: 1024px) { .stor-calendar-page { gap: 12px; } }
-
-@media (min-width: 1024px) {
-    .stor-calendar-layout { min-height: 0; flex: 1; grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
-    .stor-calendar-agendas { min-height: 0; align-content: start; overflow-y: auto; /* room for card shadows and the hover lift, which a scroller would clip */ padding: 4px 8px 16px; margin: -4px -8px -16px; }
-    .stor-calendar-panel { height: auto; }
-    .stor-calendar-day { min-height: 112px; padding: 4px; }
-    .stor-calendar-select { justify-content: flex-start; }
 }
 
 /* ---------- Native shell (apple/) ----------
@@ -275,7 +272,8 @@ body:has([data-stor-drawer]) .stor-mobile-fab { visibility: hidden; }
    glass, and one canvas tint covers the content and the space around the translucent sidebar. */
 
 html[data-stor-shell="mac"] {
-    --stor-shell-titlebar: 52px;
+    /* Its centre, 38px, is where the page head's first line sits (see the end of this block). */
+    --stor-shell-titlebar: 76px;
     --stor-shell-lights: 62px;
     --stor-shell-canvas-tint: 86%;
     --stor-shell-sidebar-tint: 56%;
@@ -307,6 +305,10 @@ html[data-stor-shell="mac"]:not([data-sidebar-collapsed="true"]) [data-testid="d
 /* Full screen hides the window controls, so their space goes back to the wordmark. */
 
 html[data-stor-shell="mac"][data-stor-fullscreen] .stor-lights { display: none; }
+
+/* The section tabs share a line with the window controls: 12px above the page, 4px here, half of the 44px line. */
+
+html[data-stor-shell="mac"] [data-stor-main] > .stor-page-head { padding-top: 4px; }
 
 /* iOS: edge to edge with glass bars. The header and the dock stay web; content scrolls under them. */
 
@@ -354,6 +356,17 @@ html[data-stor-shell="ios"] [data-stor-main] { padding-top: var(--stor-mobile-he
 
 html[data-sidebar-resizing], html[data-sidebar-resizing] * { cursor: col-resize !important; user-select: none; }
 
+html[data-sidebar-folding] [data-testid="desktop-sidebar"], html[data-sidebar-folding] [data-stor-root] { transition: none !important; }
+html[data-sidebar-folding] [data-testid="desktop-sidebar"] { overflow: clip; }
+html[data-sidebar-folding] [data-testid="desktop-sidebar"] nav { overflow: visible; }
+html[data-sidebar-folding] [data-nav-label] { overflow: visible; }
+html[data-sidebar-folding] [aria-keyshortcuts="["] { transition: none; }
+html[data-stor-motion] .stor-tabs-ready .stor-tab-indicator { transition: none; }
+@property --stor-tile-radius { syntax: '<length>'; inherits: true; initial-value: 8px; }
+.stor-arrival-light {
+    position: fixed; pointer-events: none; z-index: var(--stor-layer-sticky);
+    background: radial-gradient(ellipse 75% 62% at 0 var(--arrival-y), color-mix(in srgb, var(--stor-accent) 10%, transparent), transparent 91%);
+}
 html[data-sidebar-resizing] [data-testid="desktop-sidebar"], html[data-sidebar-resizing] [data-stor-root] { transition: none !important; }
 
 @media (prefers-reduced-motion: reduce) { .stor-sidebar-handle::after { transition: none; } }
@@ -389,8 +402,25 @@ html[data-sidebar-resizing] [data-testid="desktop-sidebar"], html[data-sidebar-r
         inset: calc(3.25rem + env(safe-area-inset-top)) 0 auto;
         z-index: 49;
         background: var(--stor-bg);
+        transition: background-color var(--stor-dur-2) ease, box-shadow var(--stor-dur-2) ease;
     }
-    html[data-stor-scrolled] .stor-section-strip { background: var(--stor-surface-raised); }
+    html[data-stor-scrolled] .stor-section-strip { background: var(--stor-surface-raised); box-shadow: var(--stor-header-shadow); }
+    @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+        html[data-stor-scrolled] .stor-section-strip {
+            background: var(--stor-glass-tint-strong);
+            -webkit-backdrop-filter: blur(14px) saturate(1.8) brightness(1.03);
+            backdrop-filter: blur(14px) saturate(1.8) brightness(1.03);
+            box-shadow: var(--stor-glass-drop);
+        }
+    }
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+        html[data-stor-scrolled] .stor-section-strip {
+            background: var(--stor-surface-raised);
+            -webkit-backdrop-filter: none;
+            backdrop-filter: none;
+            box-shadow: var(--stor-header-shadow);
+        }
+    }
     .stor-section-strip { padding-inline: 8px; }
     .stor-section-strip.stor-inline-tabs { display: none; }
     .stor-mobile-header:has(.stor-primary-tabs) { padding-inline-start: 6px; gap: 2px; }

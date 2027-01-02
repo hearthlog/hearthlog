@@ -1,4 +1,5 @@
 import { AuthenticationError } from '../ledger/errors.js';
+import { beginWrite, isWrite } from '../pwa/pending-writes.js';
 
 /**
  * Cloudflare Access returns 401 for expired SPA sessions only when an AJAX
@@ -206,12 +207,14 @@ export async function fetchAccessProtected(
     input: RequestInfo | URL,
     init: RequestInit = {},
 ): Promise<Response> {
+    const method = init.method ?? (input instanceof Request ? input.method : undefined);
+    const endWrite = isWrite(method) ? beginWrite() : undefined;
     const response = await fetch(input, {
         ...init,
         cache: init.cache ?? 'no-store',
         credentials: init.credentials ?? 'same-origin',
         headers: withCloudflareAccessAjaxHeader(init.headers),
-    });
+    }).finally(endWrite);
 
     if (isAccessSessionExpiredResponse(response)) {
         requestAccessReauthentication();

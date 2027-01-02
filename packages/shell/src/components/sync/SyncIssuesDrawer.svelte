@@ -2,6 +2,9 @@
     import { invalidate } from "$app/navigation";
     import { MODULE_REFRESH_KEYS } from '#generated/modules';
     import Drawer from "@hearthlog/ui/components/Drawer.svelte";
+    import Button from "@hearthlog/ui/components/ui/Button.svelte";
+    import Badge from "@hearthlog/ui/components/ui/Badge.svelte";
+    import Notice from "@hearthlog/ui/components/ui/Notice.svelte";
     import {
         discardSyncIssue,
         getSyncIssues,
@@ -75,27 +78,26 @@
     {#if loading && issues.length === 0}
         <p class="py-10 text-center text-sm text-[var(--stor-muted-text)]">Loading sync issues…</p>
     {:else if issues.length === 0}
-        <section class="rounded-xl bg-emerald-50 p-5">
-            <h3 class="font-semibold text-emerald-900">No blocked changes</h3>
-            <p class="mt-1 text-sm text-emerald-700">Local changes can sync normally.</p>
-        </section>
+        <Notice tone="positive" title="No blocked changes">
+            Local changes can sync normally.
+        </Notice>
     {:else}
         <div class="space-y-4">
             {#each issues as issue (issue.operationId)}
-                <article class="rounded-xl bg-[var(--stor-surface-muted)] p-4">
+                <article class="rounded-2xl bg-[var(--stor-surface-muted)] p-4">
                     <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0">
-                            <div class="text-sm font-semibold text-stone-950">{issue.conflicts.length > 0 ? "Edited on two devices" : issue.errorCode ?? "Ledger rejected this change"}</div>
+                            <div class="text-sm font-semibold text-[var(--stor-ink)]">{issue.conflicts.length > 0 ? "Edited on two devices" : issue.errorCode ?? "Ledger rejected this change"}</div>
                             {#if issue.conflicts.length === 0}
-                                <p class="mt-1 text-sm leading-5 text-stone-600">{issue.errorMessage ?? "The remote log could not accept this local operation."}</p>
+                                <p class="mt-1 text-sm leading-5 text-[var(--stor-muted-text)]">{issue.errorMessage ?? "The remote log could not accept this local operation."}</p>
                             {/if}
                         </div>
-                        <span class="rounded-full bg-red-50 px-2 py-1 text-[10.5px] font-bold uppercase text-red-700">Blocked</span>
+                        <Badge variant="danger">Blocked</Badge>
                     </div>
                     {#if issue.conflicts.length > 0}
                         <ul class="mt-3 space-y-2" aria-label="Conflicting changes">
                             {#each issue.conflicts as clash}
-                                <li class="rounded-xl bg-[var(--stor-surface-muted)] p-3 text-sm">
+                                <li class="rounded-xl bg-[var(--stor-surface)] p-3 text-sm shadow-[var(--stor-elevation-1)]">
                                     {#if clash.kind === "field"}
                                         <div class="font-semibold text-[var(--stor-ink)]">{humanizeField(clash.field)}</div>
                                         <dl class="mt-1 grid grid-cols-2 gap-3 text-xs">
@@ -110,37 +112,37 @@
                         </ul>
                     {/if}
                     <dl class="mt-3 grid grid-cols-2 gap-2 text-xs text-[var(--stor-muted-text)]">
-                        <div><dt class="font-semibold text-stone-700">Attempts</dt><dd>{issue.retryCount} retries · {issue.rebaseCount} rebases</dd></div>
-                        <div><dt class="font-semibold text-stone-700">Last attempt</dt><dd>{formatTime(issue.updatedAt)}</dd></div>
+                        <div><dt class="font-semibold text-[var(--stor-ink)]">Attempts</dt><dd>{issue.retryCount} retries · {issue.rebaseCount} rebases</dd></div>
+                        <div><dt class="font-semibold text-[var(--stor-ink)]">Last attempt</dt><dd>{formatTime(issue.updatedAt)}</dd></div>
                     </dl>
                     {#if issue.affectedEntities.length > 0}
                         <div class="mt-3 flex flex-wrap gap-1.5">
                             {#each issue.affectedEntities as entity}
-                                <span class="rounded-md bg-[var(--stor-surface-muted)] px-2 py-1 font-mono text-[10.5px] text-stone-600">{entity}</span>
+                                <span class="rounded-md bg-[var(--stor-surface)] px-2 py-1 font-mono text-[10.5px] text-[var(--stor-muted-text)]">{entity}</span>
                             {/each}
                         </div>
                     {/if}
-                    <details class="mt-3 rounded-xl bg-[var(--stor-surface-muted)] p-3 text-xs text-stone-600">
-                        <summary class="cursor-pointer font-semibold text-stone-700">Inspect events and history</summary>
+                    <details class="mt-3 rounded-xl bg-[var(--stor-surface)] p-3 text-xs text-[var(--stor-muted-text)]">
+                        <summary class="cursor-pointer font-semibold text-[var(--stor-ink)]">Inspect events and history</summary>
                         <div class="mt-3 space-y-2">
                             {#each issue.events as event}
-                                <div class="rounded-lg bg-[var(--stor-surface-muted)] p-2"><span class="font-mono font-semibold">{event.type}</span><div class="mt-1 break-all text-[var(--stor-muted-text)]">{event.id}</div></div>
+                                <div class="rounded-lg bg-[var(--stor-surface-muted)] p-2"><span class="font-mono font-semibold text-[var(--stor-ink)]">{event.type}</span><div class="mt-1 break-all text-[var(--stor-muted-text)]">{event.id}</div></div>
                             {/each}
                             {#each issue.history as entry}
-                                <div class="border-l-2 border-[var(--stor-border)] pl-2"><span class="font-semibold">{entry.action}</span> · {formatTime(entry.createdAt)}</div>
+                                <div class="pl-2 shadow-[inset_2px_0_0_var(--stor-border-strong)]"><span class="font-semibold text-[var(--stor-ink)]">{entry.action}</span> · {formatTime(entry.createdAt)}</div>
                             {/each}
                         </div>
                     </details>
                     <div class="mt-4 grid gap-2 sm:grid-cols-2">
                         {#if issue.canRebase}
-                            <button type="button" class="rounded-xl bg-stone-950 px-3 py-2.5 text-sm font-semibold text-white disabled:opacity-50" disabled={actingOn !== null} onclick={() => void act(issue, "rebase")}>{issue.conflicts.length > 0 ? "Keep mine" : "Retry with latest"}</button>
+                            <Button disabled={actingOn !== null} onclick={() => void act(issue, "rebase")}>{issue.conflicts.length > 0 ? "Keep mine" : "Retry with latest"}</Button>
                         {/if}
                         {#if issue.conflicts.length > 0}
-                            <button type="button" class="rounded-xl bg-[var(--stor-surface-raised)] shadow-[var(--stor-elevation-2)] px-3 py-2.5 text-sm font-semibold text-stone-800 disabled:opacity-50" disabled={actingOn !== null} onclick={() => void act(issue, "theirs")}>Use theirs</button>
+                            <Button variant="secondary" disabled={actingOn !== null} onclick={() => void act(issue, "theirs")}>Use theirs</Button>
                         {:else if issue.canReapply}
-                            <button type="button" class="rounded-xl bg-[var(--stor-surface-raised)] shadow-[var(--stor-elevation-2)] px-3 py-2.5 text-sm font-semibold text-stone-800 disabled:opacity-50" disabled={actingOn !== null} onclick={() => void act(issue, "reapply")}>Reapply as new</button>
+                            <Button variant="secondary" disabled={actingOn !== null} onclick={() => void act(issue, "reapply")}>Reapply as new</Button>
                         {/if}
-                        <button type="button" class="rounded-xl bg-red-50 px-3 py-2.5 text-sm font-semibold text-red-700 disabled:opacity-50" disabled={actingOn !== null} onclick={() => void act(issue, "discard")}>Discard local</button>
+                        <Button variant="ghost" class="bg-[var(--stor-negative-soft)] text-[var(--stor-negative)] hover:bg-[var(--stor-negative-soft)]" disabled={actingOn !== null} onclick={() => void act(issue, "discard")}>Discard local</Button>
                     </div>
                 </article>
             {/each}

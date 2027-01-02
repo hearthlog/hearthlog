@@ -28,6 +28,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.install()
         openWindow(path: "/")
         NSApp.activate()
+        startBackgroundRuns()
+    }
+
+    /// Wakes the pages now and then while another app is in front.
+    private func startBackgroundRuns() {
+        var interval: TimeInterval = 10 * 60
+        #if STOR_DEV
+        interval = DevTools.environment["STOR_DEV_BACKGROUND"].flatMap(Double.init) ?? interval
+        #endif
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard !NSApp.isActive else { return }
+                self?.controllers.forEach { $0.host.runInBackground() }
+            }
+        }
+        timer.tolerance = interval / 10
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     /// The date may have moved on while the app was in the background, so the page plans its reminders again.

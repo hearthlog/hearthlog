@@ -33,7 +33,7 @@
     aria-label={[label, badge?.label, figure?.label].filter(Boolean).join(', ')}
 >
     <Icon class="h-[18px] w-[18px] shrink-0" />
-    {#if collapsed}<span class="max-w-full truncate text-[11px] leading-tight">{label}</span>{:else}<span class="min-w-0 truncate {figureShown ? 'flex-none' : 'flex-1'}">{label}</span>{/if}
+    <span data-nav-label class={collapsed ? 'max-w-full truncate text-[11px] leading-tight' : `min-w-0 truncate ${figureShown ? 'flex-none' : 'flex-1'}`}>{label}</span>
     {#if figureShown}<span class="stor-nav-figure" aria-hidden="true">{figure?.text}</span>{/if}
     {#if countShown && badge}
         <span class="stor-nav-badge {badge.tone === 'negative' ? 'stor-nav-badge-negative' : 'stor-nav-badge-warning'} {collapsed ? 'stor-nav-badge-dot' : ''}" aria-hidden="true">{collapsed ? '' : badge.count}</span>

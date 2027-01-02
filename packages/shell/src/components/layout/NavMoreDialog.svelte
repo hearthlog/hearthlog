@@ -4,6 +4,7 @@
     import type { Component } from "svelte";
     import AppearanceOptions from "./AppearanceOptions.svelte";
     import LogStatusChip, { type LogStatusTone } from "./LogStatusChip.svelte";
+    import AppUpdateNotice from './AppUpdateNotice.svelte';
     import IconLogout from "~icons/mdi/logout";
     import IconChevronRight from "~icons/mdi/chevron-right";
     import IconEyeOff from "~icons/mdi/eye-off-outline";
@@ -158,6 +159,7 @@
             {/if}
 
             <section aria-label="Log and sync" class="grid gap-2">
+                <AppUpdateNotice variant="row" />
                 <LogStatusChip
                     variant="row"
                     {currentLogName}

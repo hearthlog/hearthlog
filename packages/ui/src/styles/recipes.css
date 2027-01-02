@@ -387,15 +387,225 @@
 @media (min-width: 1024px) {
     .stor-metric-value { font-size: 26px; line-height: 32px; }
     .stor-metric[data-size="lg"] .stor-metric-value { font-size: var(--stor-text-display); line-height: var(--stor-text-display-line); }
-    .stor-drawer { top: 16px; right: 16px; height: calc(100dvh - 32px); max-width: 28rem; border-radius: 24px; overflow: hidden; padding-top: 0; }
+    .stor-drawer { top: 12px; right: 12px; height: calc(100dvh - 24px); max-width: 28rem; border-radius: 22px; overflow: hidden; padding-top: 0; }
     .stor-drawer[data-size="lg"] { max-width: 36rem; }
-    body:has([data-stor-drawer]) .stor-notifications { right: calc(28rem + 32px); max-width: calc(100vw - 28rem - 48px); }
-    body:has([data-stor-drawer][data-size="lg"]) .stor-notifications { right: calc(36rem + 32px); max-width: calc(100vw - 36rem - 48px); }
+    body:has([data-stor-drawer]) .stor-notifications { right: calc(28rem + 24px); max-width: calc(100vw - 28rem - 36px); }
+    body:has([data-stor-drawer][data-size="lg"]) .stor-notifications { right: calc(36rem + 24px); max-width: calc(100vw - 36rem - 36px); }
+    /* The panel is one more layer on the page, not a stop: the page behind it only quiets down. */
+    .stor-drawer-overlay { background: rgba(34, 29, 24, .055); -webkit-backdrop-filter: none; backdrop-filter: none; }
+    html[data-theme="dark"] .stor-drawer-overlay { background: rgba(0, 0, 0, .28); }
 }
+
+/* Joined surfaces (utils/joined-surfaces.ts): one outline and one shadow around a menu and its control, or the side
+   panel and its row. The surface keeps its fill and gives up its own shadow. */
+.stor-joint {
+    position: fixed; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; opacity: 0;
+    filter: drop-shadow(0 1px 2px rgba(34, 29, 24, .1)) drop-shadow(0 12px 22px rgba(34, 29, 24, .15));
+    transition: opacity var(--stor-dur-1) var(--stor-ease-in);
+}
+.stor-joint[data-ready] { opacity: 1; transition: none; }
+.stor-joint[data-kind="panel"] { filter: drop-shadow(0 2px 5px rgba(34, 29, 24, .08)) drop-shadow(0 22px 38px rgba(34, 29, 24, .18)); }
+.stor-joint[data-kind="panel"]:not([data-ready]) { transition: opacity var(--stor-overlay-exit-fade); }
+html[data-theme="dark"] .stor-joint { filter: drop-shadow(0 0 .5px rgba(255, 244, 230, .3)) drop-shadow(0 2px 3px rgba(0, 0, 0, .5)) drop-shadow(0 16px 26px rgba(0, 0, 0, .55)); }
+[data-side][data-stor-joined], .stor-drawer[data-stor-joined], .stor-dialog[data-stor-joined] { box-shadow: none; }
+[data-side][data-stor-joined] { transform: none; }
+.stor-drawer[data-stor-joined] { transform: none; transition: none; }
+.stor-drawer[data-stor-joined][data-ending-style] { transition: opacity var(--stor-drawer-exit-fade); }
+:is([data-stor-joined="above"], [data-stor-joined="below"], [data-stor-joined="left"]) { box-shadow: none !important; }
+[data-stor-joined="above"], [data-stor-joined="below"] { background: var(--stor-surface-overlay) !important; }
+[data-stor-joined="above"] { border-radius: var(--stor-joint-radius) var(--stor-joint-radius) 0 0 !important; }
+[data-stor-joined="below"] { border-radius: 0 0 var(--stor-joint-radius) var(--stor-joint-radius) !important; }
+/* The row under the panel shows all of itself in the part that stays free. */
+[data-stor-joined="left"] {
+    padding-inline-end: calc(var(--stor-joint-cover, 0px) + 12px) !important;
+    border-radius: var(--stor-joint-radius) 0 0 var(--stor-joint-radius);
+    background: var(--stor-surface-sheet) !important;
+}
+/* A form's button is filled; as the top of its dialog it takes the dialog's surface and ink. A calendar day does too. */
+[data-dialog-origin][data-stor-joined] { background: var(--stor-surface-sheet) !important; color: var(--stor-ink) !important; }
+[data-dialog-origin][data-stor-joined] .stor-kbd { visibility: hidden; }
+/* A question joined to the button that asked it, or a short form to the button that opened it. */
+.stor-dialog[data-stor-joined] {
+    inset: auto; left: var(--stor-joint-left); top: var(--stor-joint-top); width: min(21rem, calc(100vw - 24px));
+    /* Undoes the centring of Modal and ConfirmDialog. The build drops `translate: none` beside `transform: none`. */
+    --tw-translate-x: 0px; --tw-translate-y: 0px; transform: none; border-radius: 16px;
+    transition: opacity var(--stor-dur-2) var(--stor-ease-out);
+}
+.stor-dialog[data-stor-joined] > header { padding: 16px 18px 4px; }
+.stor-dialog[data-stor-joined] > header > * { font-size: 15px; line-height: 20px; }
+.stor-dialog[data-stor-joined] > header + div { padding-inline: 18px; font-size: 13.5px; }
+.stor-dialog[data-stor-joined] > footer { padding: 14px 16px 16px; }
+.stor-dialog[data-stor-joined="form"] { width: min(26rem, calc(100vw - 24px)); max-width: none; max-height: var(--stor-joint-height, 90vh); border-radius: 20px; }
+/* Its button is the title; Esc, a click outside and the form's Cancel close it. */
+.stor-dialog[data-stor-joined="form"] > header { display: none; }
+.stor-dialog[data-stor-joined="form"] > header + div { padding: 20px; font-size: inherit; }
+.stor-dialog[data-stor-joined="form"] > header + div + footer { padding: 0 20px 20px; }
+.stor-backdrop[data-stor-joined] { background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
 
 .stor-refined .stor-segmented-option { min-height: 44px; }
 
-.stor-performance-chart .stor-panel-header { flex-wrap: wrap; align-items: flex-start; }
+/* Single-sheet pages (PageSheet.svelte): one calm white sheet under PageHeader.
+   From lg it fills the screen and scrolls internally; with `.stor-page-sheet-fill`
+   it stays flex-1 at every width for endless lists and full-screen grids. */
+.stor-sheet-page { display: flex; width: 100%; min-width: 0; flex-direction: column; }
+.stor-sheet-page-fill { height: 100%; min-height: 0; }
+.stor-page-sheet {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    margin: 0 8px 8px;
+    border-radius: 16px;
+    background: var(--stor-surface);
+    box-shadow: var(--stor-elevation-1);
+}
+.stor-page-sheet-fill { min-height: 0; flex: 1; overflow: hidden; }
+.stor-sheet-aside {
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--stor-muted-text) 10%, var(--stor-surface));
+}
+.stor-empty-inline {
+    max-width: 46ch;
+    margin: 28px auto;
+    padding: 0 16px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--stor-muted-text);
+    text-align: center;
+    text-wrap: balance;
+}
+@media (min-width: 768px) {
+    .stor-page-sheet { margin: 0 12px 12px; }
+}
+@media (min-width: 1024px) {
+    .stor-sheet-page { height: 100%; min-height: 0; }
+    .stor-page-sheet { min-height: 0; flex: 1; overflow: hidden; }
+}
+
+/* Header figure trigger and its floating overlay panel (HeaderGlance.svelte). */
+.stor-header-glance {
+    display: inline-flex;
+    height: 38px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px 0 14px;
+    border-radius: 12px;
+    font-size: 13.5px;
+    color: var(--stor-muted-text);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    transition: background-color var(--stor-dur-1) ease;
+}
+.stor-header-glance b { font-size: 14.5px; font-weight: 650; color: var(--stor-ink); }
+.stor-header-glance:is(:hover, [data-state="open"]) { background: color-mix(in srgb, var(--stor-ink) 5%, transparent); }
+.stor-header-glance:focus-visible { outline: 2px solid var(--stor-focus); outline-offset: 2px; }
+.stor-header-glance-dot { width: 7px; height: 7px; flex: none; border-radius: 999px; }
+.stor-header-glance-panel {
+    z-index: var(--stor-layer-menu);
+    max-width: calc(100vw - 24px);
+    max-height: var(--bits-popover-content-available-height);
+    overflow-y: auto;
+    padding: 16px 18px;
+    border-radius: 18px;
+    background: var(--stor-surface-overlay);
+    box-shadow: var(--stor-elevation-3);
+    color: var(--stor-ink);
+    font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+    scrollbar-width: thin;
+    scrollbar-color: var(--stor-border-strong) transparent;
+}
+
+/* Recessed segmented switch (SegmentedControl.svelte). */
+.stor-seg {
+    position: relative;
+    display: inline-flex;
+    max-width: 100%;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--stor-surface-well);
+    box-shadow: var(--stor-well-inset);
+}
+.stor-seg-item {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    height: 36px;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 0 13px;
+    border-radius: 9px;
+    font-size: 13.5px;
+    font-weight: 550;
+    color: var(--stor-muted-text);
+    white-space: nowrap;
+    transition: color var(--stor-dur-1) ease, background-color var(--stor-dur-1) ease, box-shadow var(--stor-dur-1) ease;
+}
+.stor-seg-sm .stor-seg-item { height: 30px; padding: 0 11px; border-radius: 8px; font-size: 13px; }
+.stor-seg-item:hover:not(:disabled) { color: var(--stor-ink); }
+.stor-seg-item:focus-visible { outline: 2px solid var(--stor-focus); outline-offset: 1px; }
+.stor-seg-item:disabled { opacity: .5; cursor: default; }
+.stor-seg:not(.stor-tabs-sliding) .stor-seg-item[data-state="active"] {
+    background: var(--stor-surface-raised);
+    box-shadow: var(--stor-elevation-2);
+    color: var(--stor-ink);
+}
+.stor-seg.stor-tabs-sliding .stor-seg-item[data-state="active"] { color: var(--stor-ink); }
+.stor-seg-count { font-size: 12px; font-weight: 450; color: var(--stor-faint-text); font-variant-numeric: tabular-nums; }
+.stor-seg-item[data-state="active"] .stor-seg-count { color: var(--stor-muted-text); }
+@media (max-width: 767px) {
+    .stor-seg-item, .stor-seg-sm .stor-seg-item { height: 40px; }
+}
+
+/* Inline search field inside a sheet toolbar (SearchField.svelte). */
+.stor-search-field {
+    display: flex;
+    height: 42px;
+    min-width: 180px;
+    align-items: center;
+    gap: 9px;
+    padding: 0 8px 0 13px;
+    border-radius: 12px;
+    background: var(--stor-field-fill);
+    box-shadow: var(--stor-field-inset);
+    color: var(--stor-muted-text);
+    transition: background-color var(--stor-dur-1) ease, box-shadow var(--stor-dur-1) ease;
+}
+.stor-search-field-compact { height: 38px; border-radius: 10px; }
+.stor-search-field:focus-within {
+    background: var(--stor-surface);
+    box-shadow: 0 0 0 2px var(--stor-focus);
+}
+.stor-search-icon { width: 18px; height: 18px; flex: none; }
+.stor-search-field input {
+    min-width: 0;
+    height: 100%;
+    flex: 1;
+    border: 0;
+    background: transparent;
+    font-size: 14.5px;
+    color: var(--stor-ink);
+    outline: none;
+}
+.stor-search-field input::placeholder { color: var(--stor-faint-text); }
+.stor-search-clear {
+    display: grid;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    place-items: center;
+    border-radius: 8px;
+    color: var(--stor-muted-text);
+}
+.stor-search-clear:hover { background: var(--stor-surface-hover); color: var(--stor-ink); }
+.stor-search-clear:focus-visible { outline: 2px solid var(--stor-focus); outline-offset: 1px; }
+.stor-search-kbd { flex: none; }
+@media (max-width: 767px) {
+    .stor-search-field input { font-size: 16px; }
+}
 
 /* Lists that select by press and hold: rows have no checkbox until selecting starts. */
 
@@ -471,3 +681,28 @@ html[data-time-direction="back"]::view-transition-new(stor-main) { animation: st
     html[data-density="compact"] .stor-data-rows tr:not([aria-hidden]) > td { height: 44px; padding-block: 4px; }
     html[data-density="compact"] .stor-panel { --stor-panel-padding: 16px; }
 }
+
+/* A matching activation owns the outline. Keep the dialog's layout and focus live. */
+html [data-stor-morph][data-stor-morph] {
+    transition: none !important;
+    transform: none !important;
+    opacity: 1;
+}
+html [data-stor-morph="pending"][data-stor-morph],
+html [data-stor-morph="closing"][data-stor-morph] { opacity: 0; }
+.stor-motion-layer {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: calc(var(--stor-layer-sheet-content) + 1);
+    pointer-events: none;
+    user-select: none;
+}
+.stor-motion-plus::before, .stor-motion-plus::after {
+    content: "";
+    position: absolute;
+    inset: 45% 12%;
+    background: currentColor;
+    border-radius: 2px;
+}
+.stor-motion-plus::after { transform: rotate(90deg); }

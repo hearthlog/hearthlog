@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { animate, motion, motionAllowed } from '@hearthlog/ui/utils/motion.js';
     const drawerId = $props.id();
     const drawerFormId0 = drawerId + "-0";
 
@@ -65,6 +66,7 @@
     import { runCommandAction as runWorkspaceCommandAction } from "@hearthlog/ui/state/commands.js";
     import CommandOnly from "@hearthlog/ui/components/commands/CommandOnly.svelte";
     import CommandDrawer from "@hearthlog/ui/components/commands/CommandDrawer.svelte";
+    import CommandModal from "@hearthlog/ui/components/commands/CommandModal.svelte";
     import CommandConfirmDialog from "@hearthlog/ui/components/commands/CommandConfirmDialog.svelte";
     import Button from "@hearthlog/ui/components/ui/Button.svelte";
     import MonthNavigator from "@hearthlog/ui/components/ui/MonthNavigator.svelte";
@@ -84,7 +86,7 @@
     import IconFilter from "~icons/mdi/filter-variant";
     import IconClose from "~icons/mdi/close";
     import { MediaQuery } from "svelte/reactivity";
-    import PhoneGlance from "@hearthlog/shell/components/layout/PhoneGlance.svelte";
+    import HeaderGlance from "@hearthlog/shell/components/layout/HeaderGlance.svelte";
     import Switch from "@hearthlog/ui/components/ui/Switch.svelte";
 
     let { data: routeData } = $props();
@@ -184,14 +186,13 @@
     // Mondays, so a week keeps its place however long the page stays open.
     const axis = weekAxis(weekStartOf(untrack(() => data.today) || toLocalDateString()), WEEK_SPAN);
     /** A week before it is measured; days list their items on desktop. */
-    const weekEstimate = typeof window === "undefined" ? 62
-        : window.matchMedia("(min-width: 1024px)").matches ? 132
-        : window.matchMedia("(max-width: 767px)").matches ? 106 : 62;
+    const weekEstimate = typeof window === "undefined" ? 106
+        : window.matchMedia("(min-width: 768px)").matches ? 124 : 106;
     // Phones: the month grid is the page; a tapped day opens a card above the dock.
     const phone = new MediaQuery("max-width: 767px");
-    // Below 1024 px the header has no Feeds and Export buttons; the Sources menu carries them.
-    const compactHeader = new MediaQuery("max-width: 1023px");
     let peekOpen = $state(false);
+    let dayPaneOpen = $state(false);
+    let glanceOpen = $state(false);
     let eventNotesOpen = $state(false);
     $effect(() => { if (!drawerOpen) eventNotesOpen = false; });
     const weeks = new CalendarWeeks(() => storedPreference);
@@ -397,10 +398,36 @@
     });
 
     function selectDay(dayKey: string): void {
+        const day = (key: string) => document.querySelector<HTMLElement>(`[data-calendar-day="${key}"] .stor-calendar-date`);
+        const opening = phone.current && !peekOpen;
+        const before = motionAllowed() ? day(opening ? dayKey : selectedDate || '')?.getBoundingClientRect() : undefined;
         selectedDate = dayKey;
+        if (before) void tick().then(() => {
+            if (!motionAllowed() || selectedDate !== dayKey) return;
+            const target = opening ? document.querySelector<HTMLElement>('[data-peek-date]') : day(dayKey);
+            if (!target) return;
+            const after = target.getBoundingClientRect();
+            if (opening) {
+                animate(target, [
+                    { translate: `${before.x - after.x}px ${before.y - after.y}px` }, { translate: '0 0' },
+                ], motion.picker);
+            } else {
+                const dot = document.createElement('span');
+                dot.className = 'stor-motion-layer rounded-full bg-[var(--stor-action)]';
+                dot.setAttribute('aria-hidden', 'true');
+                Object.assign(dot.style, { width: after.width + 'px', height: after.height + 'px' });
+                document.body.appendChild(dot);
+                animate(dot, [
+                    { translate: `${before.x}px ${before.y}px`, opacity: .8 },
+                    { translate: `${after.x}px ${after.y}px`, opacity: 0 },
+                ], motion.pill, () => dot.remove());
+            }
+        });
         if (phone.current) {
             peekOpen = true;
             void tick().then(() => revealDay(dayKey));
+        } else {
+            dayPaneOpen = true;
         }
     }
 
@@ -411,7 +438,7 @@
         const card = document.querySelector<HTMLElement>("[data-calendar-peek]");
         if (!cell || !scroller || !card) return;
         const overlap = cell.getBoundingClientRect().bottom - card.getBoundingClientRect().top + 8;
-        if (overlap > 0) scroller.scrollBy({ top: overlap, behavior: "smooth" });
+        if (overlap > 0) scroller.scrollBy({ top: overlap, behavior: motionAllowed() ? "smooth" : "instant" });
     }
 
     /** The next pinned event, for the phone top bar. */
@@ -623,15 +650,59 @@
         }
     }
 
+    // From `md` the event's form grows out of its day, and a new event shows there while it is typed. Phones have a sheet.
+    const placing = $derived(drawerOpen && !phone.current);
+    let newEventId = $state("");
+    const formEventId = $derived(editingId ?? newEventId);
+    /** Set while a saved event's own chip is still being read, so its place in the day does not close up. */
+    let landing = $state(false);
+    /** The day the form hangs from. A date being typed passes through other days, so it counts once the typing settles. */
+    let formDay = $state("");
+    let dayTimer: ReturnType<typeof setTimeout> | undefined;
+    const inDateField = (node: EventTarget | null) => node instanceof Element && node.getAttribute("role") === "spinbutton";
+
+    function moveToDay(): void {
+        clearTimeout(dayTimer);
+        if (draft.eventDate >= "1900") formDay = draft.eventDate;
+    }
+
+    $effect(() => {
+        const day = draft.eventDate;
+        if (!placing || day === untrack(() => formDay)) return;
+        if (!inDateField(document.activeElement)) return untrack(moveToDay);
+        dayTimer = setTimeout(moveToDay, 900);
+        return () => clearTimeout(dayTimer);
+    });
+
+    // The list may not have drawn the week the event moved to.
+    $effect(() => {
+        const day = placing ? formDay : "";
+        if (!day) return;
+        void tick().then(() => {
+            if (document.querySelector("[data-dialog-origin]")) return;
+            list?.scrollTo({ key: weekStartOf(day), at: monthKeyOf(day), ratio: 0.3 }, "auto");
+        });
+    });
+
+    async function openNotes(): Promise<void> {
+        eventNotesOpen = true;
+        await tick();
+        document.getElementById("calendar-event-notes")?.focus();
+    }
+
     function startCreate(eventDate = defaultEventDate()): void {
+        landing = false;
+        newEventId = crypto.randomUUID();
         editingId = null;
         editingEvent = null;
         draft = emptyDraft(eventDate);
+        formDay = eventDate;
         errors = {};
         drawerOpen = true;
     }
 
     function startEdit(event: CalendarEvent): void {
+        landing = false;
         editingId = event.id;
         editingEvent = event;
         draft = {
@@ -641,6 +712,7 @@
             notes: event.notes,
             pinned: Boolean(event.pinned),
         };
+        formDay = event.event_date;
         errors = {};
         drawerOpen = true;
     }
@@ -676,15 +748,19 @@
                     id: crypto.randomUUID(),
                     type: "CALENDAR_EVENT_ADDED",
                     timestamp: Date.now(),
-                    payload: { id: crypto.randomUUID(), ...eventPayload() },
+                    payload: { id: newEventId, ...eventPayload() },
                 };
                 await executeLocalCommand(addEvent);
                 notify.success("Event added");
             }
+            moveToDay();
+            landing = !phone.current;
+            setTimeout(() => { landing = false; }, 2000);
             drawerOpen = false;
             await invalidate("app:calendar");
         } catch (error) {
             console.error("Failed to save calendar event:", error);
+            newEventId = crypto.randomUUID();
             notify.error("Could not save the event");
         } finally {
             saving = false;
@@ -712,7 +788,8 @@
     }
 
     function requestDelete(id: string): void {
-        drawerOpen = false;
+        // Beside its day the form stays, and the question joins its Delete button.
+        if (phone.current) drawerOpen = false;
         deleteId = id;
     }
 
@@ -720,6 +797,7 @@
         if (!deleteId) return;
         const id = deleteId;
         deleteId = null;
+        drawerOpen = false;
         editingEvent = null;
         try {
             const removeEvent: RemoveCalendarEventEvent = {
@@ -765,7 +843,7 @@
     });
 </script>
 
-<svelte:head><title>{monthLabel} | Calendar | stor</title></svelte:head>
+<svelte:head><title>{monthLabel} | Calendar | {tenant.title}</title></svelte:head>
 <PageDataStatus resource={resource} />
 
 {#snippet dayAgenda()}
@@ -829,26 +907,25 @@
 {/snippet}
 
 {#snippet pinnedPanel()}
-    <section class="stor-panel min-w-0 p-[var(--stor-panel-padding)]" aria-labelledby="pinned-events-heading">
+    <section class="min-w-0" aria-labelledby="pinned-events-heading">
         <div class="flex items-center justify-between gap-3">
             <div>
-                <h2 id="pinned-events-heading" class="font-semibold text-[var(--stor-ink)]">Pinned events</h2>
-                <p class="mt-0.5 text-xs text-[var(--stor-muted-text)]">Important dates coming up</p>
+                <h2 id="pinned-events-heading" class="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-[var(--stor-muted-text)]">Pinned events</h2>
             </div>
-            <IconPin class="h-5 w-5 text-[var(--stor-accent-text)]" />
+            <IconPin class="h-4 w-4 text-[var(--stor-accent-text)]" />
         </div>
         {#if displayResource.loading}<DataPlaceholder rows={2} />{:else if pinnedEvents.length > 0}
-            <div class="mt-3 space-y-4">
+            <div class="mt-2 space-y-2">
                 {#each pinnedEvents as event (event.id)}
-                    <article class="min-w-0 py-2">
+                    <article class="min-w-0 rounded-xl bg-[var(--stor-surface-muted)] px-3 py-2.5">
                         <div class="flex items-start justify-between gap-2">
                             <button
                                 type="button"
                                 class="min-w-0 flex-1 text-left"
-                                onclick={() => runCommandAction(() => startEdit(event))}
+                                onclick={() => { glanceOpen = false; runCommandAction(() => startEdit(event)); }}
                             >
                                 <span class="block truncate text-sm font-semibold text-[var(--stor-ink)]">{event.title}</span>
-                                <span class="mt-1 block text-xs text-[var(--stor-muted-text)]">
+                                <span class="mt-0.5 block text-xs text-[var(--stor-muted-text)]">
                                     {formatDay(new Date(`${event.event_date}T12:00:00`), "MMM d, yyyy")} · {event.start_time || "All day"}
                                 </span>
                             </button>
@@ -863,14 +940,14 @@
                                 ><IconPin class="h-4 w-4" /></Button>
                             </CommandOnly>
                         </div>
-                        <div class="mt-3 text-sm font-semibold text-[var(--stor-accent-strong)]">
+                        <div class="mt-2 text-xs font-semibold text-[var(--stor-accent-strong)]">
                             {describeEventCountdown(daysUntilCalendarEvent(event.event_date, boundaryNow))}
                         </div>
                     </article>
                 {/each}
             </div>
         {:else}
-            <p class="mt-3 rounded-xl bg-[var(--stor-surface-muted)] px-3 py-4 text-sm text-[var(--stor-muted-text)]">
+            <p class="mt-2 text-sm text-[var(--stor-muted-text)]">
                 Pin an event to keep its countdown here.
             </p>
         {/if}
@@ -878,7 +955,6 @@
 {/snippet}
 
 {#snippet sourcesMenu()}
-        {#if showSourceMenu || compactHeader.current}
             <Popover.Root>
                 <Popover.Trigger
                     class="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[var(--stor-surface-raised)] px-3 text-sm font-semibold max-sm:w-11 max-sm:justify-center max-sm:px-0 text-[var(--stor-ink)] shadow-[var(--stor-shadow-sm)] transition hover:bg-[var(--stor-surface-muted)] hover:shadow-[var(--stor-shadow-md)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] sm:h-9"
@@ -926,25 +1002,22 @@
                             </div>
                         {/if}
                         {/if}
-                        {#if compactHeader.current}
-                            <CommandOnly>
-                                <div class="{showSourceMenu ? 'mt-2' : ''}">
-                                    <Popover.Close
-                                        class="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-sm text-[var(--stor-ink)] transition-colors hover:bg-[var(--stor-surface-muted)]"
-                                        onclick={() => feedsOpen = true}
-                                    ><IconRss class="h-4 w-4 text-[var(--stor-muted-text)]" />Feeds</Popover.Close>
-                                    <Popover.Close
-                                        class="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-sm text-[var(--stor-ink)] transition-colors hover:bg-[var(--stor-surface-muted)] disabled:opacity-50"
-                                        onclick={() => void exportIcs()}
-                                        disabled={displayResource.loading || exporting}
-                                    ><IconExport class="h-4 w-4 text-[var(--stor-muted-text)]" />Export .ics</Popover.Close>
-                                </div>
-                            </CommandOnly>
-                        {/if}
+                        <CommandOnly>
+                            <div class="{showSourceMenu ? 'mt-2 pt-2 shadow-[inset_0_1px_0_var(--stor-border)]' : ''}">
+                                <Popover.Close
+                                    class="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-sm text-[var(--stor-ink)] transition-colors hover:bg-[var(--stor-surface-muted)] sm:min-h-9"
+                                    onclick={() => feedsOpen = true}
+                                ><IconRss class="h-4 w-4 text-[var(--stor-muted-text)]" />Feeds</Popover.Close>
+                                <Popover.Close
+                                    class="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-sm text-[var(--stor-ink)] transition-colors hover:bg-[var(--stor-surface-muted)] disabled:opacity-50 sm:min-h-9"
+                                    onclick={() => void exportIcs()}
+                                    disabled={displayResource.loading || exporting}
+                                ><IconExport class="h-4 w-4 text-[var(--stor-muted-text)]" />Export .ics</Popover.Close>
+                            </div>
+                        </CommandOnly>
                     </Popover.Content>
                 </Popover.Portal>
             </Popover.Root>
-        {/if}
 {/snippet}
 
 {#snippet weekRow(week: string, loaded: CalendarWeek | undefined)}
@@ -952,11 +1025,16 @@
         {#each weekDays(week) as dayKey, col (dayKey)}
             {@const info = dayInfo(dayKey)}
             {@const cell = loaded?.days[col]}
-            {@const cellItems = cell?.items ?? []}
+            {@const formHere = (placing || landing) && formDay === dayKey}
+            <!-- An event moved in its form leaves its old day at once. -->
+            {@const cellItems = (cell?.items ?? []).filter((item) => !(placing || landing) || formHere || item.sourceKey !== "event" || item.id !== formEventId)}
             {@const cellRanges = loaded && cell ? cell.lanes.map((lane) => loaded.bands[lane].range) : []}
+            {@const drafted = formHere && !cellItems.some((item) => item.sourceKey === "event" && item.id === formEventId)}
+            {@const chips = drafted ? MAX_DAY_CHIPS - 1 : MAX_DAY_CHIPS}
             {@const hasItems = cellItems.length + cellRanges.length > 0}
             {@const today = dayKey === data.today}
             {@const selected = dayKey === selectedDate}
+            {@const outOfMonth = monthKeyOf(dayKey) !== shownMonth}
             <div
                 role="gridcell"
                 data-calendar-day={dayKey}
@@ -965,11 +1043,13 @@
                 style="grid-column: {col + 1}; grid-row: 1"
                 class="stor-calendar-day group hover:bg-[var(--stor-surface-hover)]"
                 onclick={() => { if (phone.current) selectDay(dayKey); }}
-                class:stor-calendar-out={monthKeyOf(dayKey) !== shownMonth}
+                class:stor-calendar-out={outOfMonth}
+                class:stor-calendar-adding={placing && formDay === dayKey}
+                data-dialog-origin={placing && formDay === dayKey ? dayKey : undefined}
             >
                 <button
                     type="button"
-                    onclick={() => selectDay(dayKey)}
+                    onclick={(event) => { event.stopPropagation(); selectDay(dayKey); }}
                     aria-label={`${formatDay(info.date, "EEEE d MMMM yyyy")}${today ? ", today" : ""}${selected ? ", selected" : ""}${hasItems ? `, ${cellItems.length + cellRanges.length} items` : ", no events"}`}
                     aria-pressed={selected}
                     class="stor-calendar-select flex w-full items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)]"
@@ -977,37 +1057,26 @@
                     <span aria-current={today ? "date" : undefined} data-today={today ? "" : undefined} class="stor-calendar-date flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-medium {selected ? 'bg-[var(--stor-action)] text-[var(--stor-action-text)]' : info.isWeekend || info.isHoliday ? 'text-[var(--stor-muted-text)]' : 'text-[var(--stor-ink)]'}">{info.date.getDate()}</span>
                     {#if dayKey.endsWith("-01")}<span class="ml-1 hidden text-[10.5px] font-semibold uppercase tracking-wide text-[var(--stor-muted-text)] sm:inline" aria-hidden="true">{formatDay(info.date, "MMM")}</span>{/if}
                 </button>
-                <div class="mt-1 hidden items-center justify-center gap-1 md:flex lg:hidden" aria-hidden="true">
-                    {#each cellItems.slice(0, 3) as item (item.sourceKey + item.id)}
-                        <span class="h-1.5 w-1.5 rounded-full {TONE_DOTS[calendarSourcePresentation(item.sourceKey).tone]}"></span>
-                    {/each}
-                    {#if cellRanges.length > 0}
-                        <span class="h-1.5 w-1.5 rounded-full {TONE_DOTS[calendarSourcePresentation(cellRanges[0].sourceKey).tone]}"></span>
-                    {/if}
-                    {#if hasItems}
-                        <span class="text-[10.5px] font-semibold tabular-nums text-[var(--stor-muted-text)]">{cellItems.length + cellRanges.length}</span>
-                    {/if}
-                </div>
-
-                <!-- Phones name the day's events like the desktop; a tap anywhere in the day opens it. -->
-                <div class="mt-1 hidden space-y-1 max-md:block max-md:pointer-events-none lg:block">
+                <!-- Both desktop/tablet and phone name the day's events directly inside the full-width sheet. -->
+                <div class="mt-1 space-y-1 max-md:pointer-events-none">
                     {#if info.holidayName}
-                        <span class="block truncate rounded-lg bg-[var(--stor-surface-muted)] px-1.5 py-1 text-[10.5px] font-semibold text-[var(--stor-muted-text)]" title={info.holidayName}>{info.holidayName}</span>
+                        <span class="block truncate rounded-lg {outOfMonth ? 'bg-[var(--stor-surface)]' : 'bg-[var(--stor-surface-muted)]'} px-1.5 py-1 text-[10.5px] font-semibold text-[var(--stor-muted-text)]" title={info.holidayName}>{info.holidayName}</span>
                     {/if}
                     {#if !loaded}<div class="mt-2 h-3 rounded bg-[var(--stor-surface-muted)] motion-safe:animate-pulse" aria-label="Loading events"></div>{/if}
-                    {#each cellItems.slice(0, MAX_DAY_CHIPS) as item (item.sourceKey + item.id)}
+                    {#each cellItems.slice(0, chips) as item (item.sourceKey + item.id)}
                         {@const presentation = calendarSourcePresentation(item.sourceKey)}
                         {@const href = itemHref(item, dayKey)}
-                        {@const chipClass = `flex w-full min-w-0 items-center gap-1 rounded-[6px] px-1.5 py-1 text-left text-[10.5px] max-md:rounded-[5px] max-md:px-1 max-md:py-0.5 max-md:text-[10px] max-md:tracking-[-0.01em] transition hover:bg-[var(--stor-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] bg-[var(--stor-surface-muted)] text-[var(--stor-ink)]`}
+                        {@const chipClass = `flex w-full min-w-0 items-center gap-1 rounded-[6px] px-1.5 py-1 text-left text-[10.5px] max-md:rounded-[5px] max-md:px-1 max-md:py-0.5 max-md:text-[10px] max-md:tracking-[-0.01em] transition hover:bg-[var(--stor-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] ${outOfMonth ? 'bg-[var(--stor-surface)]' : 'bg-[var(--stor-surface-muted)]'} text-[var(--stor-ink)]`}
                         {#if item.sourceKey === "event"}
                             <button
                                 type="button"
                                 class={chipClass}
+                                class:stor-calendar-editing={drawerOpen && editingId === item.id}
                                 onclick={() => runCommandAction(() => void openItem(item))}
                                 aria-label={itemAriaLabel(item)}
                             >
                                 <span class="h-1.5 w-1.5 shrink-0 rounded-full {TONE_DOTS[presentation.tone]}" aria-hidden="true"></span>
-                                {#if item.startTime}<span class="hidden shrink-0 font-mono text-[var(--stor-muted-text)] xl:inline">{item.startTime}</span>{/if}
+                                {#if item.startTime}<span class="stor-calendar-time hidden shrink-0 font-mono text-[var(--stor-muted-text)] xl:inline">{item.startTime}</span>{/if}
                                 <span class="min-w-0 flex-1 truncate font-semibold">{item.title}</span>
                                 {#if item.pinned}<IconPin class="h-3 w-3 shrink-0 text-[var(--stor-accent-text)]" />{/if}
                             </button>
@@ -1024,12 +1093,20 @@
                             </span>
                         {/if}
                     {/each}
-                    {#if cellItems.length > MAX_DAY_CHIPS}
+                    {#if drafted}
+                        <span class="stor-calendar-draft flex w-full min-w-0 items-center gap-1 rounded-[6px] px-1.5 py-1 text-[10.5px]" aria-hidden="true">
+                            <span class="h-1.5 w-1.5 shrink-0 rounded-full {TONE_DOTS[calendarSourcePresentation('event').tone]}"></span>
+                            {#if draft.startTime}<span class="stor-calendar-time hidden shrink-0 font-mono text-[var(--stor-muted-text)] xl:inline">{draft.startTime}</span>{/if}
+                            <span class="min-w-0 flex-1 truncate {draft.title.trim() ? 'font-semibold' : 'text-[var(--stor-faint-text)]'}">{draft.title.trim() || "New event"}</span>
+                            {#if draft.pinned}<IconPin class="h-3 w-3 shrink-0 text-[var(--stor-accent-text)]" />{/if}
+                        </span>
+                    {/if}
+                    {#if cellItems.length > chips}
                         <button
                             type="button"
                             class="w-full rounded-lg px-1.5 py-0.5 text-left text-[10.5px] font-semibold text-[var(--stor-muted-text)] hover:bg-[var(--stor-surface-hover)]"
                             onclick={() => selectDay(dayKey)}
-                        >+{cellItems.length - MAX_DAY_CHIPS} more</button>
+                        >+{cellItems.length - chips} more</button>
                     {/if}
                 </div>
                 <CommandOnly>
@@ -1038,7 +1115,7 @@
                         aria-label={`Add event on ${formatDay(info.date, "EEEE d MMMM yyyy")}`}
                         title="Add event on this day"
                         onclick={() => startCreate(dayKey)}
-                        class="absolute bottom-1 right-0 hidden h-8 w-8 items-center justify-center rounded-md text-[var(--stor-muted-text)] hover:bg-[var(--stor-accent-soft)] hover:text-[var(--stor-accent-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] opacity-0 group-hover:opacity-100 focus:opacity-100 lg:inline-flex"
+                        class="absolute right-1 top-1 hidden h-7 w-7 items-center justify-center rounded-lg text-[var(--stor-muted-text)] opacity-0 transition hover:bg-[var(--stor-accent-soft)] hover:text-[var(--stor-accent-strong)] focus:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] group-hover:opacity-100 md:inline-flex"
                     ><IconPlus class="h-3.5 w-3.5" /></button>
                 </CommandOnly>
             </div>
@@ -1059,31 +1136,46 @@
     </div>
 {/snippet}
 
-<div class="stor-calendar-page stor-page w-full p-2.5 max-md:flex max-md:h-full max-md:flex-col sm:p-3 lg:h-full">
+{#snippet glanceContent()}
+    <div class="flex flex-col gap-5">
+        <CalendarMonthSummary
+            surface={false}
+            year={currentYear}
+            monthIndex={currentMonth}
+            today={data.today}
+            counts={monthCounts}
+            sourceLabel={(sourceKey) => sourceByKey.get(sourceKey)?.label ?? sourceKey}
+            loading={countsLoading}
+        />
+        <div class="pt-4 shadow-[inset_0_1px_0_var(--stor-border)]">
+            {@render pinnedPanel()}
+        </div>
+    </div>
+{/snippet}
+
+<div class="stor-calendar-page flex h-full min-h-0 w-full flex-col">
     <PageHeader title="Calendar" class="stor-calendar-header-row max-md:sr-only">
         {#snippet tabs()}
-            <MonthNavigator year={currentYear} month={currentMonth + 1} currentYear={boundaryNow.getFullYear()} currentMonth={boundaryNow.getMonth() + 1} subtitle={`${workingDayCount} working days`} onNavigate={chooseMonth} slide={false} compact />
+            <MonthNavigator year={currentYear} month={currentMonth + 1} currentYear={boundaryNow.getFullYear()} currentMonth={boundaryNow.getMonth() + 1} onNavigate={chooseMonth} slide={false} compact />
         {/snippet}
+        <HeaderGlance
+            bind:open={glanceOpen}
+            testId="calendar-glance"
+            title={monthLabel}
+            width="380px"
+            value={`${workingDayCount}`}
+            unit={nextPinned ? `workdays · ${nextPinned.title}` : "working days"}
+            phoneLabel={nextPinned ? `Pinned · ${describeEventCountdown(daysUntilCalendarEvent(nextPinned.event_date, boundaryNow)).toLowerCase()}` : monthLabel}
+            phoneValue={nextPinned ? nextPinned.title : `${workingDayCount} working days`}
+            phoneUnit=""
+        >
+            {@render glanceContent()}
+        </HeaderGlance>
         {@render sourcesMenu()}
         <CommandOnly>
             <Button
                 size="sm"
-                variant="secondary"
-                class="hidden lg:inline-flex"
-                onclick={() => feedsOpen = true}
-            ><IconRss class="h-4 w-4" />Feeds</Button>
-
-            <Button
-                size="sm"
-                variant="secondary"
-                class="hidden lg:inline-flex"
-                onclick={() => void exportIcs()}
-                disabled={displayResource.loading || exporting}
-            ><IconExport class="h-4 w-4" />Export .ics</Button>
-
-            <Button
-                size="sm"
-                class="hidden lg:inline-flex"
+                class="hidden md:inline-flex"
                 data-stor-new
                 shortcut="N"
                 onclick={() => startCreate()}
@@ -1095,78 +1187,78 @@
         and Home to return to today.
     </p>
 
-    <div class="stor-calendar-layout">
+    <div class="stor-calendar-layout flex min-h-0 flex-1">
         <section
             bind:this={calendarControl}
             tabindex="0"
             onkeydown={handleCalendarKeydown}
             aria-label={`${monthLabel} calendar`}
             aria-describedby="calendar-keyboard-help"
-            class="stor-panel stor-calendar-panel min-w-0 p-2 outline-none lg:p-3"
+            class="stor-page-sheet stor-page-sheet-fill stor-calendar-panel min-w-0 outline-none"
             data-under-action={phone.current ? "" : undefined}
         >
-        <!-- Phones: the month in view and the sources head the grid; the top bar names the page. -->
-        <div class="relative z-[5] -mx-2 -mt-1 mb-1 flex h-10 shrink-0 items-center gap-1.5 pl-2 pr-1 md:hidden">
-            <MonthNavigator year={currentYear} month={currentMonth + 1} currentYear={boundaryNow.getFullYear()} currentMonth={boundaryNow.getMonth() + 1} onNavigate={chooseMonth} slide={false} compact phoneArrows={false} class="min-w-0" />
-            <div class="ml-auto">{@render sourcesMenu()}</div>
-        </div>
-        <div class="stor-calendar-grid" role="grid" aria-label={`${monthLabel} days`}>
-            <div class="stor-calendar-week stor-calendar-header" role="row">
-                {#each ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as dayName, col (dayName)}
-                    <div role="columnheader" class="stor-calendar-weekday" data-today={col === todayColumn ? "" : undefined}>{dayName}</div>
-                {/each}
-            </div>
-                <div class="stor-calendar-weeks">
-                    <!-- The weeks open where the applied data says and read with its source filter, so they wait for it. -->
-                    {#if hasPaintedMonth}
-                        <EndlessList
-                            bind:this={list}
-                            axis={axis}
-                            store={weeks}
-                            opening={monthTarget(shownMonth)}
-                            estimate={weekEstimate}
-                            inset={36}
-                            revision={weeksRevision}
-                            home={todayTarget}
-                            pick={pick}
-                            item={weekRow}
-                            onVisibleChange={(position) => followVisible(position.at)}
-                            class="stor-calendar-scroller"
-                            data-calendar-scroll
-                        />
-                    {:else}
-                        <DataPlaceholder rows={6} label="Loading calendar" />
-                    {/if}
-                </div>
-            </div>
-        </section>
-
-        <aside class="stor-calendar-agendas max-md:hidden">
-    <section class="stor-panel p-[var(--stor-panel-padding)]" aria-labelledby="agenda-heading">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                <h2 id="agenda-heading" class="font-semibold text-[var(--stor-ink)]">{selectedDateLabel}</h2>
-                <p class="mt-0.5 text-xs text-[var(--stor-muted-text)]">{selectedDaySummary}</p>
+            <div class="flex min-h-0 flex-1 overflow-hidden">
+                <div class="flex min-h-0 min-w-0 flex-1 flex-col p-2 md:p-3">
+                    <!-- Phones: the month in view and the sources head the grid; the top bar names the page. -->
+                    <div class="relative z-[5] -mx-2 -mt-1 mb-1 flex h-10 shrink-0 items-center gap-1.5 pl-2 pr-1 md:hidden">
+                        <MonthNavigator year={currentYear} month={currentMonth + 1} currentYear={boundaryNow.getFullYear()} currentMonth={boundaryNow.getMonth() + 1} onNavigate={chooseMonth} slide={false} compact phoneArrows={false} class="min-w-0" />
+                        <div class="ml-auto">{@render sourcesMenu()}</div>
+                    </div>
+                    <div class="stor-calendar-grid" role="grid" aria-label={`${monthLabel} days`}>
+                        <div class="stor-calendar-week stor-calendar-header" role="row">
+                            {#each ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as dayName, col (dayName)}
+                                <div role="columnheader" class="stor-calendar-weekday" data-today={col === todayColumn ? "" : undefined}>{dayName}</div>
+                            {/each}
+                        </div>
+                        <div class="stor-calendar-weeks">
+                            <!-- The weeks open where the applied data says and read with its source filter, so they wait for it. -->
+                            {#if hasPaintedMonth}
+                                <EndlessList
+                                    bind:this={list}
+                                    axis={axis}
+                                    store={weeks}
+                                    opening={monthTarget(shownMonth)}
+                                    estimate={weekEstimate}
+                                    inset={36}
+                                    revision={weeksRevision}
+                                    home={todayTarget}
+                                    pick={pick}
+                                    item={weekRow}
+                                    onVisibleChange={(position) => followVisible(position.at)}
+                                    class="stor-calendar-scroller"
+                                    data-calendar-scroll
+                                />
+                            {:else}
+                                <DataPlaceholder rows={6} label="Loading calendar" />
+                            {/if}
+                        </div>
                     </div>
                 </div>
-                <div class="mt-3 space-y-2">
-                    {@render dayAgenda()}
-                </div>
-            </section>
 
-    <!-- Phones read the day, then what is pinned; the month's working-day figures come last. -->
-    <CalendarMonthSummary
-        class="order-last lg:order-first"
-        year={currentYear}
-        monthIndex={currentMonth}
-        today={data.today}
-        counts={monthCounts}
-        sourceLabel={(sourceKey) => sourceByKey.get(sourceKey)?.label ?? sourceKey}
-        loading={countsLoading}
-    />
-
-    {@render pinnedPanel()}
-    </aside>
+                {#if !phone.current && dayPaneOpen && selectedDate}
+                    <aside class="stor-sheet-aside m-2.5 ml-0 hidden w-[300px] shrink-0 flex-col overflow-hidden p-4 md:flex" aria-labelledby="agenda-heading">
+                        <header class="flex shrink-0 items-start justify-between gap-2">
+                            <div class="min-w-0">
+                                <h2 id="agenda-heading" class="stor-serif-title text-[20px] leading-tight text-[var(--stor-ink)]">{formatDay(new Date(`${selectedDate}T12:00:00`), "EEEE d MMMM")}</h2>
+                                <p class="mt-0.5 text-xs text-[var(--stor-muted-text)]">{selectedDaySummary}</p>
+                            </div>
+                            <button
+                                type="button"
+                                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--stor-muted-text)] hover:bg-[var(--stor-surface-hover)] hover:text-[var(--stor-ink)]"
+                                aria-label="Close day agenda"
+                                onclick={() => (dayPaneOpen = false)}
+                            ><IconClose class="h-4 w-4" /></button>
+                        </header>
+                        <div class="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto">{@render dayAgenda()}</div>
+                        <CommandOnly>
+                            <div class="mt-3 shrink-0 pt-2">
+                                <Button size="sm" class="w-full" onclick={() => startCreate(selectedDate)}><IconPlus class="h-4 w-4" />Add event</Button>
+                            </div>
+                        </CommandOnly>
+                    </aside>
+                {/if}
+            </div>
+        </section>
     </div>
 </div>
 
@@ -1179,14 +1271,15 @@
 {#if peekOpen && phone.current && selectedDate}
     <!-- The day's agenda above the dock; the grid stays live above it, so another day switches it. -->
     <section
-        class="stor-sheet fixed inset-x-2.5 bottom-[calc(var(--stor-mobile-bottom-inset)+var(--stor-mobile-nav-height)+8px)] z-40 flex max-h-[42dvh] flex-col overflow-hidden rounded-[22px] md:hidden"
+        class="stor-sheet fixed inset-x-2.5 bottom-[calc(var(--stor-mobile-bottom-inset)+var(--stor-mobile-nav-height)+8px)] z-40 flex max-h-[42dvh] flex-col rounded-[22px] md:hidden"
         aria-label={selectedDateLabel}
         aria-live="polite"
         data-calendar-peek
     >
         <header class="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3">
+            <span data-peek-date class="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--stor-action)] text-sm font-medium text-[var(--stor-action-text)]">{Number(selectedDate.slice(-2))}</span>
             <div class="min-w-0 flex-1">
-                <h2 class="stor-serif-title truncate text-[19px] text-[var(--stor-ink)]">{formatDay(new Date(`${selectedDate}T12:00:00`), "EEEE d MMMM")}</h2>
+                <h2 class="stor-serif-title truncate text-[19px] text-[var(--stor-ink)]">{formatDay(new Date(`${selectedDate}T12:00:00`), "EEEE MMMM")}</h2>
                 <p class="truncate text-xs text-[var(--stor-muted-text)]">{selectedDaySummary}</p>
             </div>
             <CommandOnly>
@@ -1198,81 +1291,60 @@
     </section>
 {/if}
 
-<PhoneGlance
-    label={nextPinned ? `Pinned · ${describeEventCountdown(daysUntilCalendarEvent(nextPinned.event_date, boundaryNow)).toLowerCase()}` : monthLabel}
-    value={nextPinned ? nextPinned.title : `${workingDayCount} working days`}
-    title={monthLabel}
->
-    <div class="flex flex-col gap-[var(--stor-section-gap)]">
-        <CalendarMonthSummary
-            year={currentYear}
-            monthIndex={currentMonth}
-            today={data.today}
-            counts={monthCounts}
-            sourceLabel={(sourceKey) => sourceByKey.get(sourceKey)?.label ?? sourceKey}
-            loading={countsLoading}
-        />
-        {@render pinnedPanel()}
-    </div>
-</PhoneGlance>
-
-<CommandDrawer show={drawerOpen} title={editingId ? "Edit event" : "Add event"} description="Add a date, an optional time, and anything you want to remember." onClose={() => drawerOpen = false}>
+{#snippet eventForm()}
     <form id={drawerFormId0} class="space-y-4" onsubmit={saveEvent}>
         <Field label="Event title" htmlFor="calendar-event-title" required error={errors.title}>
             <Input id="calendar-event-title" bind:value={draft.title} placeholder="e.g. Project launch" autofocus />
         </Field>
-        <div class="grid gap-3 sm:grid-cols-2">
+        <div class="grid gap-3 sm:grid-cols-2" onfocusout={(event) => { if (inDateField(event.target) && !inDateField(event.relatedTarget)) moveToDay(); }}>
             <Field label="Date" htmlFor="calendar-event-date" required error={errors.eventDate}>
                 <DatePicker id="calendar-event-date" bind:value={draft.eventDate} placeholder="Choose event date" />
             </Field>
-            <Field label="Time" htmlFor="calendar-event-time" hint={phone.current ? "Blank is all day" : "Optional · leave blank for all day"} error={errors.startTime}>
+            <Field label="Time" htmlFor="calendar-event-time" hint="Blank is all day" error={errors.startTime}>
                 <Input id="calendar-event-time" type="time" bind:value={draft.startTime} />
             </Field>
         </div>
-        {#if phone.current}
-            <!-- Phones: the pin as a switch; notes fold until asked for (or already written). -->
-            <Switch checked={draft.pinned} label="Pin this event" hint="Count down to it on Calendar" onCheckedChange={(checked) => (draft.pinned = checked)} />
-            {#if eventNotesOpen || draft.notes}
-                <Textarea id="calendar-event-notes" bind:value={draft.notes} placeholder="Notes" />
-            {:else}
-                <button type="button" class="flex items-center gap-1 text-sm font-semibold text-[var(--stor-accent-text)]" onclick={() => (eventNotesOpen = true)}>Notes<IconChevronDown class="h-4 w-4" /></button>
-            {/if}
+        <Switch checked={draft.pinned} label="Pin this event" hint="Show its countdown in the Calendar header" onCheckedChange={(checked) => (draft.pinned = checked)} />
+        {#if eventNotesOpen || draft.notes}
+            <Textarea id="calendar-event-notes" bind:value={draft.notes} placeholder="Notes" aria-label="Notes" />
         {:else}
-        <Field label="Notes" htmlFor="calendar-event-notes" hint="Optional">
-            <Textarea id="calendar-event-notes" bind:value={draft.notes} placeholder="Add details or context" />
-        </Field>
-        <label class="flex items-start gap-3 rounded-xl bg-[var(--stor-surface-muted)] p-3">
-            <Checkbox checked={draft.pinned} onCheckedChange={(checked) => draft.pinned = Boolean(checked)} aria-label="Pin event" />
-            <span>
-                <span class="block text-sm font-semibold text-[var(--stor-ink)]">Pin this event</span>
-                <span class="mt-0.5 block text-xs text-[var(--stor-muted-text)]">Show its countdown on Calendar and Today.</span>
-            </span>
-        </label>
+            <button type="button" class="flex items-center gap-1 text-sm font-semibold text-[var(--stor-accent-text)]" onclick={openNotes}>Notes<IconChevronDown class="h-4 w-4" /></button>
         {/if}
-        </form>
-    {#snippet footer()}
-        <div class="mr-auto">
-            {#if editingId}
-                <Button
-                    variant="ghost"
-                    class="text-[var(--stor-negative)] hover:bg-[var(--stor-negative-soft)] hover:text-[var(--stor-negative)]"
-                    onclick={() => requestDelete(editingId!)}
-                ><IconDelete class="h-4 w-4" />Delete</Button>
-            {/if}
-        </div>
+    </form>
+{/snippet}
 
-        <Button
-            variant="secondary"
-            onclick={() => drawerOpen = false}
-        >Cancel</Button>
+{#snippet eventActions()}
+    <div class="mr-auto">
+        {#if editingId}
+            <Button
+                variant="ghost"
+                class="text-[var(--stor-negative)] hover:bg-[var(--stor-negative-soft)] hover:text-[var(--stor-negative)]"
+                onclick={() => requestDelete(editingId!)}
+            ><IconDelete class="h-4 w-4" />Delete</Button>
+        {/if}
+    </div>
 
-        <Button
-            type="submit"
-            form={drawerFormId0}
-            disabled={saving}
-        >{saving ? "Saving…" : editingId ? "Save changes" : "Add event"}</Button>
-    {/snippet}
-</CommandDrawer>
+    <Button
+        variant="secondary"
+        onclick={() => drawerOpen = false}
+    >Cancel</Button>
+
+    <Button
+        type="submit"
+        form={drawerFormId0}
+        disabled={saving}
+    >{saving ? "Saving…" : editingId ? "Save changes" : "Add event"}</Button>
+{/snippet}
+
+{#if phone.current}
+    <CommandDrawer show={drawerOpen} title={editingId ? "Edit event" : "Add event"} description="Add a date, an optional time, and anything you want to remember." onClose={() => drawerOpen = false} footer={eventActions}>
+        {@render eventForm()}
+    </CommandDrawer>
+{:else}
+    <CommandModal show={drawerOpen} title={editingId ? "Edit event" : "Add event"} onClose={() => drawerOpen = false} footer={eventActions}>
+        {@render eventForm()}
+    </CommandModal>
+{/if}
 
 <CommandConfirmDialog
     show={deleteId !== null}
@@ -1327,14 +1399,32 @@
     .stor-calendar-band {
         display: none;
     }
-    @media (min-width: 1024px) {
+    /* What the open form is about, in its day. */
+    .stor-calendar-editing {
+        background: var(--stor-accent-soft);
+        color: var(--stor-accent-text);
+    }
+    .stor-calendar-adding {
+        background: color-mix(in srgb, var(--stor-accent-soft) 60%, var(--stor-surface));
+    }
+    /* The event being added. */
+    .stor-calendar-draft {
+        background: var(--stor-surface-raised);
+        color: var(--stor-ink);
+        box-shadow: var(--stor-elevation-2);
+    }
+    /* The weekday names cover the top of the weeks. */
+    .stor-calendar-weeks :global(.stor-calendar-scroller) {
+        scroll-padding-top: 36px;
+    }
+    @media (min-width: 768px) {
         /* The dates are left-aligned here: 4px of day padding, then the number inside its 32px circle. */
         .stor-calendar-weekday {
             padding-left: 12px;
             text-align: left;
         }
         .stor-calendar-week {
-            --stor-cal-gap: 8px;
+            --stor-cal-gap: 6px;
             --stor-cal-head: 48px;
             --stor-cal-band-h: 20px;
         }

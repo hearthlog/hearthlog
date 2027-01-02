@@ -137,9 +137,9 @@ Notes:
   `pnpm build:generated --check` fails when the outputs are stale. Edit
   `packages/contracts/src/event/entity-definitions.ts` or a module's `src/data/` and rebuild. Generated files
   are imported only through `#generated/*` (mapped in `package.json` `imports`; `check:modules` fails on a
-  path import). `pnpm lock:modules` writes the catalog of every installed module first; the next command
-  rebuilds the active site. Per-tenant module routes and the startup file in `src/routes/(modules)/` also come
-  from the build.
+  path import). `pnpm lock:modules` (in a site, `hearthlog lock`) writes the catalog of
+  every installed module first; the next command rebuilds the active site. `hearthlog lock --check` writes
+  nothing. Per-tenant module routes and the startup file in `src/routes/(modules)/` also come from the build.
 - **Schema changes are migrations.** Bump `SCHEMA_VERSION` in
   `packages/runtime/src/db/schema-version.ts` when the materialized schema changes. A new
   column or changed meaning in a module's read model raises that module's
@@ -174,6 +174,12 @@ Notes:
   Keep `NavigationPolicy` (`packages/native/swift/Shared/`) strict: the app's own origin loads, Access opens the
   sign-in window, everything else leaves the app. Generated files
   (`.apple-build/`) are never committed.
+- **App updates.** `packages/runtime/src/pwa/app-update.svelte.ts` notices a deployment and moves the open page to it: at
+  the next page change, or once the page is left alone (`update-policy.ts` has the rules). It must never cost the user
+  anything, so it waits for open dialogs, playing media, uploads, typed text and `beforeNavigate`/`beforeunload` guards. A
+  page with unsaved work that none of those shows needs a leave guard. The service worker keeps the replaced version's
+  hashed files (`previous-versions.ts`) for pages still running it. The Mac app only wakes the page to do this
+  (`background` event) and reports its Swift revision, so the sidebar can say when the app itself needs a rebuild.
 - **Secrets.** Never read, print, log, or commit `.env`, `.dev.vars`, or
   `.wrangler/` credential state. Use `.env.example` / `.dev.vars.example` to
   document variables. Worker secrets are write-only; they cannot be read back.
@@ -472,6 +478,28 @@ gap. `hearthlog check-module` warns about borders, dividers and rings in a modul
 (`z-[var(--stor-layer-menu)]`), not literal z-index numbers, and do not use raw
 Tailwind `shadow-sm/md/lg/xl`.
 
+**Joined surfaces** (`packages/ui/src/utils/joined-surfaces.ts`, installed by the shell layout). A menu is one piece
+with the control that opened it: one outline, one shadow, an inward curve where they meet. Any Bits menu, popover,
+select or date picker on `--stor-surface-overlay` that opens above or below its control joins by itself, in modules
+too; do not draw your own arrow, gap or shadow. A menu on another colour, one that opens sideways, and one whose
+control has a filled colour stay separate, and `data-stor-separate` on the content opts out. From `lg` the side panel
+(`Drawer`) grows out of the row that opened it: give the row `data-motion-source` or `data-panel-origin` with its id;
+a button outside the row names it with `data-panel-row`. A panel opened from another
+panel ("Edit" in the details) keeps that panel's row. The row keeps its content in the part the panel leaves free
+(`--stor-joint-cover`, `[data-stor-joined]`): drop columns that would not fit. A row cut by the edge of its list is
+scrolled just into view first; a list with a sticky header says how tall it is with `scroll-padding-top`. A new item has
+a row too: while its form is open the page draws a draft row where the item will land, filled from the form, marked
+`data-panel-draft` with its place (the day) as the value, and the panel grows from it however it was opened. When the
+date changes, draw the row on its new day with the new value: the list scrolls to it and the panel joins it there. Give
+the draft the id it will be saved with, and mark the saved row while the panel is still open, so nothing jumps on save.
+No filter may hide a draft. On a page without rows the form is a `Modal` whose button carries `data-dialog-origin`
+while the form is open; it joins that button, which stands in for its title, so give the form a Cancel button.
+A place on the page can carry the mark too: Calendar's form grows out of its day, which holds the event while it is typed.
+Give the mark the place as its value and move it when the date is settled, not at every key; the form follows. `ConfirmDialog` joins
+the button in a panel's or form's footer, or the row menu, that asked. Phones keep bottom
+sheets, centred questions and no draft row; forced colours and more contrast keep separate, outlined surfaces.
+Look at a joined surface in a production build too: the build may merge or drop declarations that the dev server keeps.
+
 Layout, type, and motion tokens live in `packages/ui/src/styles/base.css` `:root`:
 `--stor-section-gap`, `--stor-panel-padding`, `--stor-panel-radius`,
 `--stor-mobile-*` (header/nav/action geometry, safe-area aware),
@@ -629,7 +657,8 @@ imported through `.generated/module-sources.generated.css` only for tenants that
   `dismissNotification`. Prefer an action button (for example Undo) over a
   second confirmation when the domain supports reversal.
 - Keyboard (`shortcuts.ts`, installed by the layout): N presses the page's visible `data-stor-new` button (give the page's primary create button `data-stor-new shortcut="N"`), else opens the feature's first create shortcut (`commands[0]`), ← / → and T step and reset the page's time navigator (`MonthNavigator` registers itself in `state/time-navigation.ts`; a new navigator should do the same), G then F, H, C or I goes to Finance, Health, Calendar or Invoices (matched by nav label), `[` toggles the desktop sidebar, `?` opens the keyboard shortcuts reference (`ShortcutsDialog`, also in `AccountMenu`), ⌘Z undoes the last change, ⌘↵ and Esc belong to sheets. Nothing fires while typing, inside a grid, list or menu, or while a sheet is open. A shortcut always has a visible control too.
-- Time travel: a month or day change that goes through `timeTravel(direction, update)` (`@hearthlog/ui/utils/time-travel.js`, used by `MonthNavigator`) slides the page panel's content 16px against the direction of time while it cross-fades (View Transitions; none under reduced motion or without the API). Day-level navigation in module pages can call it the same way.
+- Use the shared durations and easing in `@hearthlog/ui/utils/motion.js` for interactive motion. The shell enables these effects outside sensitive pages. Check `motionAllowed()` and use `animate()` so a change to reduced motion can settle in-flight work.
+- Month and day changes through `timeTravel(direction, update)` move page content by 6px over 165ms. Keep headers fixed and skip repeated steps. The legacy fallback uses View Transitions on pages with shared motion disabled.
 - Destructive actions confirm through `ConfirmDialog`, disable themselves
   while running, and offer undo where one exists.
 - Phones (below 768 px): one top bar

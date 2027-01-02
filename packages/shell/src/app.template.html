@@ -72,7 +72,12 @@
                     if (liveStatus) liveStatus.textContent = `${message} You can retry without clearing local data.`;
                 }
 
+                let mounted = false;
                 function recoverFromModuleFailure(event) {
+                    // Once the app runs, a missing file is the router's to handle: it opens the page being
+                    // visited in the new version. Reloading here would interrupt the page in use, even for a
+                    // link that was only hovered.
+                    if (mounted) return;
                     // Do NOT preventDefault(): Vite resolves a failed dynamic
                     // `import()` with `undefined` when `vite:preloadError` is
                     // cancelled, which makes SvelteKit crash reading
@@ -102,6 +107,7 @@
                 }
 
                 addEventListener('stor:app-mounted', () => {
+                    mounted = true;
                     clearTimeout(recoveryTimer);
                     const shell = document.getElementById('stor-boot-shell');
                     const status = document.getElementById('stor-boot-status');
@@ -169,7 +175,7 @@
             html[data-stor-shell="mac"]{--boot-bg:transparent}
             html[data-stor-shell="mac"] #stor-boot-shell{background:linear-gradient(to right,transparent calc(var(--boot-sidebar-width) + 2 * var(--boot-sidebar-margin)),color-mix(in srgb,var(--stor-bg) 86%,transparent) 0)}
             html[data-stor-shell="mac"] .stor-boot-sidebar{background:color-mix(in srgb,var(--stor-sidebar) 56%,transparent)}
-            html[data-stor-shell="mac"]:not([data-sidebar-collapsed="true"]) .stor-boot-brandbar{height:52px;padding-left:76px}
+            html[data-stor-shell="mac"]:not([data-sidebar-collapsed="true"]) .stor-boot-brandbar{height:76px;padding-left:76px}
             /* The Mac sidebar shows no brand; the bar stays to hold the drag space under the window controls. */
             html[data-stor-shell="mac"] .stor-boot-brandbar>*{display:none}
             @media(max-width:767px){.stor-brand-logo{font-size:28px}.stor-boot-sidebar,.stor-boot-page{display:none}.stor-boot-mobile-head{display:flex;align-items:center;box-sizing:border-box;height:calc(56px + env(safe-area-inset-top));padding:env(safe-area-inset-top) 12px 0;background:var(--stor-bg)}.stor-boot-mobile-nav{display:block;position:absolute;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));height:64px;background:var(--stor-surface-raised);border-radius:24px;box-shadow:var(--stor-shadow-md)}.stor-boot-recovery{left:16px;right:16px;bottom:84px}}

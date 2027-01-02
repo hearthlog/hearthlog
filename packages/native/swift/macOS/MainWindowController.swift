@@ -11,7 +11,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, StorWebH
 
     private unowned let app: AppDelegate
     private let lights: TrafficLights
-    private var signIn: SignInWindowController?
+    private var signIn: NSWindowController?
     private var titleObservation: NSKeyValueObservation?
 
     /// Smaller than this the page would switch to its phone layout, which a Mac window never shows.
@@ -99,6 +99,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, StorWebH
             signIn.showWindow(nil)
             return
         }
+        // Passkeys need a real browser; without the command that hands its session over, log in here.
+        guard let browser = BrowserSignIn() else {
+            showSignInWindow(url: url)
+            return
+        }
+        let controller = BrowserSignInWindowController(site: host.site, signIn: browser, dataStore: host.dataStore) { [weak self] outcome in
+            guard let self else { return }
+            self.signIn = nil
+            #if STOR_DEV
+            DevTools.log("browser sign-in finished: \(outcome)")
+            #endif
+            switch outcome {
+            case .signedIn:
+                self.host.reloadAfterSignIn()
+                NSApp.activate()
+                self.window?.makeKeyAndOrderFront(nil)
+            case .useWindow: self.showSignInWindow(url: url)
+            case .cancelled: break
+            }
+        }
+        signIn = controller
+        controller.showWindow(nil)
+        #if STOR_DEV
+        if DevTools.environment["STOR_DEV_SIGN_IN"] == "browser" { controller.start() }
+        #endif
+    }
+
+    /// The Access login inside the app, for a password or a one-time code.
+    private func showSignInWindow(url: URL) {
         let controller = SignInWindowController(site: host.site, policy: host.policy, dataStore: host.dataStore, url: url) { [weak self] success in
             guard let self else { return }
             self.signIn = nil

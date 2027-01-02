@@ -7,6 +7,7 @@ import { entityGeneratorPlugin } from './vite-plugin-entity-gen.js';
 import { tenantManifestPlugin } from './vite-plugin-tenant-manifest.js';
 import { workerAssetsPlugin } from './vite-plugin-worker-assets.js';
 import { sourcePackages } from './source-packages.js';
+import { installedMacShellRevision } from '../mac-shell-revision.js';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
@@ -62,6 +63,7 @@ const stackInfo = {
 	commit: gitOutput('rev-parse', '--short', 'HEAD'),
 	branch: gitOutput('rev-parse', '--abbrev-ref', 'HEAD'),
 	dirty: gitOutput('status', '--porcelain', '--untracked-files=no') !== '',
+	macShell: installedMacShellRevision(),
 };
 
 const buildTimestamp = process.env.STOR_BUILD_TIMESTAMP?.trim() || new Date().toISOString();
@@ -258,6 +260,8 @@ return defineConfig(({ command, mode }): UserConfig => {
                         serviceWorker: {
                                 register: false
                         },
+                        // An open page learns about a deployment within this time; focus and visibility checks are Kit's own.
+                        version: { pollInterval: 5 * 60_000 },
                         adapter: adapter({
                                 pages: buildDirectory,
                                 assets: buildDirectory,

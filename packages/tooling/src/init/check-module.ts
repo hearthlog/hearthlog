@@ -19,7 +19,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { moduleSettingPlaceholder } from "@hearthlog/contracts";
+import { bindingSettings, moduleSettingPlaceholder } from "@hearthlog/contracts";
 
 import { loadModuleAt } from "../compose/compose-modules.js";
 import { renderSite } from "./init.js";
@@ -81,10 +81,10 @@ export function assembleCheckSite(options: Required<Pick<CheckModuleOptions, "di
         const settings = ((config.infrastructure.moduleSettings ??= {})[loaded.manifest.id] ??= {});
         settings[variable.setting] ??= moduleSettingPlaceholder(variable);
     }
-    for (const binding of loaded.manifest.server?.bindings ?? []) {
-        if (binding.type !== "service" || binding.optional) continue;
+    for (const binding of bindingSettings(loaded.manifest.server?.bindings)) {
+        if (binding.optional) continue;
         const settings = ((config.infrastructure.moduleSettings ??= {})[loaded.manifest.id] ??= {});
-        settings[binding.setting] ??= moduleSettingPlaceholder({ format: "worker-name" });
+        settings[binding.setting] ??= moduleSettingPlaceholder(binding);
     }
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
     const registry = scopedRegistry(JSON.parse(readFileSync(join(directory, "package.json"), "utf8")));

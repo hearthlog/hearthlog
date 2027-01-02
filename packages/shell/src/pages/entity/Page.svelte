@@ -28,8 +28,11 @@
     import Select from "@hearthlog/ui/components/ui/Select.svelte";
     import { untrack } from "svelte";
     import { contextualHref } from "@hearthlog/runtime/runtime/view.js";
+    import { tenant } from "@hearthlog/contracts/tenant/config";
+    import MobilePageAction from "@hearthlog/shell/components/layout/MobilePageAction.svelte";
+    import PageSheet from "@hearthlog/ui/components/ui/PageSheet.svelte";
+    import SearchField from "@hearthlog/ui/components/ui/SearchField.svelte";
     import IconChevronLeft from "~icons/mdi/chevron-left";
-    import IconMagnify from "~icons/mdi/magnify";
     import IconPlus from "~icons/mdi/plus";
 
     let { data: routeData } = $props();
@@ -448,101 +451,146 @@
 </script>
 
 <svelte:head>
-    <title>{effectiveEntityType.display_name} | Entities | stor</title>
+    <title>{effectiveEntityType.display_name} | Entities | {tenant.title}</title>
 </svelte:head>
 
 <PageDataStatus {resource} />
 
-
-<div class="flex h-full flex-col overflow-hidden bg-[var(--stor-bg)]">
-    <div class="shrink-0 px-3 pt-4 pb-2">
-        <a
-            href={contextualHref("/entities")}
-            class="inline-flex items-center gap-1 text-xs font-medium text-[var(--stor-muted-text)] transition hover:text-[var(--stor-ink)]"
-        >
-            <IconChevronLeft class="h-3.5 w-3.5" /> Entity types
-        </a>
-        {#snippet recordCount()}
-            <DataValue>{effectiveTotalRows}</DataValue>
-            <DataValue>{effectiveTotalRows === 1 ? " record" : " records"}</DataValue>
-        {/snippet}
-        <PageHeader title={effectiveEntityType.display_name} context={recordCount} showTitle sticky class="mt-1">
-                <label class="relative min-w-0">
-                    <span class="sr-only">Search records</span>
-                    <IconMagnify class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--stor-muted-text)]" />
-                    <Input placeholder="Search records..." bind:value={searchQuery} class="pl-9 md:w-64" />
-                </label>
-
-                <CommandOnly>
-                    <Button onclick={startCreate}>
-                        <IconPlus class="h-4 w-4" />
-                        <span class="hidden sm:inline">Add {effectiveEntityType.display_name}</span>
-                        <span class="sm:hidden">Add</span>
-                    </Button>
-                </CommandOnly>
-        </PageHeader>
-    </div>
-
-    <!-- Data Content -->
-    <div class="flex-1 overflow-auto p-3">
-        <div class="w-full">
-                <div
-                    class="stor-panel overflow-hidden"
+<div class="stor-sheet-page">
+    <PageHeader
+        title={effectiveEntityType.display_name}
+        class="px-2 pt-2 pb-1 md:px-0 md:pt-0 md:pb-0"
+    >
+        {#snippet tabs()}
+            <nav aria-label="Breadcrumb" class="flex min-w-0 items-center gap-1.5">
+                <a
+                    href={contextualHref("/entities")}
+                    class="inline-flex min-h-11 shrink-0 items-center gap-0.5 rounded-lg px-1.5 text-small font-medium text-[var(--stor-muted-text)] transition-colors hover:bg-[var(--stor-surface-hover)] hover:text-[var(--stor-ink)] fine:min-h-8"
                 >
-                    <div
-                        class:opacity-60={isStale}
-                        class:transition-opacity={isStale}
-                        aria-busy={isStale || undefined}
-                    >
-                    {#snippet emptyAddRecord()}
-                        <EmptyState
-                            title={searchQuery.trim()
-                                ? "No records found"
-                                : "No records yet"}
-                            description={searchQuery.trim()
-                                ? `No ${effectiveEntityType.display_name.toLowerCase()} records match this search.`
-                                : `Add the first ${effectiveEntityType.display_name.toLowerCase()} record to this collection.`}
-                        >
-                            {#if !searchQuery.trim()}
-                                <CommandOnly>
-                                    <button
-                                        onclick={startCreate}
-                                        class="rounded-lg bg-[var(--stor-action)] px-4 py-2.5 text-sm font-semibold text-[var(--stor-action-text)] transition hover:bg-[var(--stor-action-hover)]"
-                                    >
-                                        Add {effectiveEntityType.display_name}
-                                    </button>
-                                </CommandOnly>
-                            {/if}
-                        </EmptyState>
-                    {/snippet}
-                    <DataTable
-                        columns={tableColumns}
-                        data={displayEntities}
-                        pagination={tablePagination}
-                        sorting={tableSorting}
-                        onSortingChange={selectSorting}
-                        isLoading={!rowsReady && !isStale}
-                        emptyContent={emptyAddRecord}
-                        testId="entity-table"
-                        scrollTestId="entity-table-scroll"
-                    />
-                    </div>
+                    <IconChevronLeft class="h-4 w-4" aria-hidden="true" />
+                    <span>Entities</span>
+                </a>
+                <span class="text-[var(--stor-faint-text)]" aria-hidden="true">/</span>
+                <span
+                    aria-current="page"
+                    class="stor-title-2 truncate text-[var(--stor-ink)]"
+                >
+                    {effectiveEntityType.display_name}
+                </span>
+            </nav>
+        {/snippet}
 
-                    <DataTablePagination
-                        currentPage={currentPage}
-                        totalPages={effectiveTotalPages}
-                        totalRows={effectiveTotalRows}
-                        pageSize={pageSize}
-                        pageSizes={ENTITY_PAGE_SIZES}
-                        showingStart={showingStart}
-                        showingEnd={showingEnd}
-                        onSelectPage={setPage}
-                        onSelectPageSize={setPageSize}
-                    />
-                </div>
+        <CommandOnly>
+            <Button
+                size="sm"
+                class="hidden lg:inline-flex"
+                data-stor-new
+                shortcut="N"
+                onclick={startCreate}
+            >
+                <IconPlus class="h-4 w-4" />
+                Add {effectiveEntityType.display_name}
+            </Button>
+        </CommandOnly>
+    </PageHeader>
+
+    <PageSheet label={effectiveEntityType.display_name}>
+        <div
+            class="tools flex shrink-0 flex-wrap items-center gap-3 px-4 py-3 shadow-[inset_0_-1px_0_var(--stor-border)] sm:px-5"
+        >
+            <SearchField
+                bind:value={searchQuery}
+                placeholder="Search records…"
+                ariaLabel="Search records"
+                shortcut="/"
+                compact
+                class="min-w-0 flex-1 sm:max-w-sm"
+                onClear={() =>
+                    updateRouteQuery({
+                        search: null,
+                        page: null,
+                    })}
+            />
+            <p class="ml-auto text-small tabular-nums text-[var(--stor-muted-text)]">
+                <DataValue>{effectiveTotalRows}</DataValue>
+                <span>{effectiveTotalRows === 1 ? "record" : "records"}</span>
+            </p>
         </div>
-    </div>
+
+        <div
+            class="min-w-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
+            class:opacity-60={isStale}
+            class:transition-opacity={isStale}
+            aria-busy={isStale || undefined}
+        >
+            {#snippet emptyAddRecord()}
+                <EmptyState
+                    surface={false}
+                    title={searchQuery.trim()
+                        ? "No records found"
+                        : "No records yet"}
+                    description={searchQuery.trim()
+                        ? `No ${effectiveEntityType.display_name.toLowerCase()} records match this search.`
+                        : `Add the first ${effectiveEntityType.display_name.toLowerCase()} record to this collection.`}
+                >
+                    {#if searchQuery.trim()}
+                        <Button
+                            variant="secondary"
+                            onclick={() => {
+                                searchQuery = "";
+                                updateRouteQuery({ search: null, page: null });
+                            }}
+                        >
+                            Clear search
+                        </Button>
+                    {:else}
+                        <CommandOnly>
+                            <Button onclick={startCreate}>
+                                <IconPlus class="h-4 w-4" />
+                                Add {effectiveEntityType.display_name}
+                            </Button>
+                        </CommandOnly>
+                    {/if}
+                </EmptyState>
+            {/snippet}
+            <DataTable
+                columns={tableColumns}
+                data={displayEntities}
+                pagination={tablePagination}
+                sorting={tableSorting}
+                onSortingChange={selectSorting}
+                isLoading={!rowsReady && !isStale}
+                emptyContent={emptyAddRecord}
+                testId="entity-table"
+                scrollTestId="entity-table-scroll"
+            />
+        </div>
+
+        <div class="shrink-0 overflow-hidden rounded-b-[16px]">
+            <DataTablePagination
+                currentPage={currentPage}
+                totalPages={effectiveTotalPages}
+                totalRows={effectiveTotalRows}
+                pageSize={pageSize}
+                pageSizes={ENTITY_PAGE_SIZES}
+                showingStart={showingStart}
+                showingEnd={showingEnd}
+                onSelectPage={setPage}
+                onSelectPageSize={setPageSize}
+            />
+        </div>
+    </PageSheet>
 </div>
+
+<MobilePageAction
+    hideWhenModalOpen
+    isModalOpen={Boolean(isCreating || isEditing || showDeleteConfirm)}
+>
+    <Button class="text-[15px]" onclick={startCreate}>
+        <IconPlus class="h-5 w-5" />
+        <span class="stor-action-label">Add {effectiveEntityType.display_name}</span>
+    </Button>
+</MobilePageAction>
 
 <CommandDrawer
     show={!!(isCreating || isEditing)}
@@ -653,22 +701,9 @@
 
 <CommandConfirmDialog
     show={showDeleteConfirm}
-    title="Delete Item"
+    title="Delete item"
+    confirmLabel="Delete"
     message="Are you sure you want to delete this item? This action cannot be undone."
     onConfirm={executeDelete}
     onCancel={() => (showDeleteConfirm = false)}
 />
-
-<style>
-    /* Custom scrollbar */
-    ::-webkit-scrollbar {
-        width: 8px;
-    }
-    ::-webkit-scrollbar-track {
-        background: transparent;
-    }
-    ::-webkit-scrollbar-thumb {
-        background: #e7e5e4;
-        border-radius: 10px;
-    }
-</style>

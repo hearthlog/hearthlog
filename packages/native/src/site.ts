@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { brandColor, brandTileSvg } from "@hearthlog/contracts/tenant/brand";
 import { themeVariablesFor } from "@hearthlog/contracts/tenant/theme";
 import { infrastructureFor, loadTenantConfig, REPOSITORY_ROOT } from "@hearthlog/tooling/tenants/tenant-config.js";
+import { macShellRevision } from "@hearthlog/tooling/mac-shell-revision.js";
 
 /** The Swift sources of the apps: `Shared`, `macOS`, `iOS`, and `Tests`. */
 export const SWIFT_DIRECTORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../swift");
@@ -192,6 +193,7 @@ export function macInfoPlist(site: AppleSite, options: { executable: string; dev
         NSHighResolutionCapable: true,
         NSPrincipalClass: "NSApplication",
         StorSite: storSite(site),
+        StorShellRevision: macShellRevision(SWIFT_DIRECTORY),
         StorInspectable: options.inspectable,
         ...(options.development ? { StorDevelopmentOverrides: true } : {}),
     });
