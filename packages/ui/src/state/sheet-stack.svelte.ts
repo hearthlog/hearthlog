@@ -2,9 +2,10 @@
  * The sheets open on screen, oldest first. On phones a sheet opened from another
  * sheet takes its place: the ones below hide, the top one shows a back arrow
  * that closes it (the sheet below comes back as it was left), and its × closes
- * them all. `Drawer` and `Modal` register here while they are open.
+ * them all, down to the first whose owner stays open. `Drawer` and `Modal`
+ * register here while they are open.
  */
-import { untrack } from 'svelte';
+import { flushSync, untrack } from 'svelte';
 
 interface OpenSheet {
     id: number;
@@ -42,7 +43,13 @@ class SheetStack {
     }
 
     closeAll(): void {
-        for (const entry of [...this.entries].reverse()) entry.close();
+        for (const { id, close } of [...this.entries].reverse()) {
+            if (this.indexOf(id) < 0) continue;
+            close();
+            // A sheet that closed has left the stack by now, also one whose owner unmounts it with `show` still true.
+            flushSync();
+            if (this.indexOf(id) >= 0) return;
+        }
     }
 }
 
