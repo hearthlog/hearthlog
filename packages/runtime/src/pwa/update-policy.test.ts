@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blocksPageChange, HIDDEN_MS, leftAlone, recentlyTried, RETRY_MS, SETTLE_MS, UNFOCUSED_MS, type PageWork } from './update-policy.js';
+import { ARRIVAL_MS, blocksPageChange, HIDDEN_MS, justArrived, leftAlone, recentlyTried, RETRY_MS, SETTLE_MS, UNFOCUSED_MS, wasAway, type PageWork } from './update-policy.js';
 
 const now = 1_000_000_000;
 const quiet: PageWork = { now, writes: 0, lastWriteAt: 0, uploading: false, dialogOpen: false, mediaPlaying: false };
@@ -26,6 +26,18 @@ describe('app update policy', () => {
         expect(at(HIDDEN_MS, { hidden: false, focused: false })).toBe(false);
         expect(at(UNFOCUSED_MS, { hidden: false, focused: false })).toBe(true);
         expect(at(UNFOCUSED_MS * 10, { hidden: false, focused: true })).toBe(false);
+    });
+
+    it('replaces a page just opened until it is touched or has been read for a while', () => {
+        expect(justArrived({ now, arrivedAt: now - ARRIVAL_MS + 1, touched: false })).toBe(true);
+        expect(justArrived({ now, arrivedAt: now - ARRIVAL_MS, touched: false })).toBe(false);
+        expect(justArrived({ now, arrivedAt: now, touched: true })).toBe(false);
+    });
+
+    it('counts coming back only after a real absence', () => {
+        expect(wasAway(now - HIDDEN_MS, now)).toBe(true);
+        expect(wasAway(now - HIDDEN_MS + 1, now)).toBe(false);
+        expect(wasAway(null, now)).toBe(false);
     });
 
     it('does not reload in a circle when the same version comes back', () => {

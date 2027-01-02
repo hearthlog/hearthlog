@@ -3,15 +3,16 @@ import { updated } from '$app/state';
 import { onShellEvent } from '../native/shell.js';
 import { syncStatus } from '../store/sync.svelte.js';
 import { pendingWrites, trackUploads } from './pending-writes.js';
-import { blocksPageChange, leftAlone, recentlyTried, type UpdateAttempt } from './update-policy.js';
+import { blocksPageChange, justArrived, leftAlone, recentlyTried, wasAway, type UpdateAttempt } from './update-policy.js';
 
 const ATTEMPT_KEY = 'stor:app-update';
 /** How long to wait for the offline copy of the new version before offering it anyway. */
 const WORKER_WAIT_MS = 30_000;
 const QUIET_CHECK_MS = 15_000;
+const ARRIVAL_CHECK_MS = 500;
 /** The assets can go live a moment after Ledger restarts. */
 const RECONNECT_RECHECK_MS = 30_000;
-const ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'focus'] as const;
+const TOUCH_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const;
 /** Overlays that are open; one on its way out still has the attribute `data-state="closed"`. */
 const OPEN_LAYERS = ['dialog', 'alertdialog', 'menu'].map((role) => `[role="${role}"]:not([data-state="closed"])`).join();
 
@@ -23,6 +24,8 @@ export const appUpdate = {
 };
 
 let lastActiveAt = Date.now();
+let arrivedAt = Date.now();
+let touched = false;
 const editedFields = new Set<Element>();
 
 function readAttempt(): UpdateAttempt | null {
@@ -106,8 +109,12 @@ function pageLeftAlone(): boolean {
     return leftAlone({ now: Date.now(), hidden: document.hidden, focused: document.hasFocus(), lastActiveAt });
 }
 
-function updateWhenLeftAlone(): void {
-    if (!mayApply() || !pageLeftAlone()) return;
+function pageJustArrived(): boolean {
+    return !document.hidden && justArrived({ now: Date.now(), arrivedAt, touched });
+}
+
+function updateWhenUnused(): void {
+    if (!mayApply() || !(pageJustArrived() || pageLeftAlone())) return;
     if (blocksPageChange(pageWork('left-alone')) || hasEditedField() || !guardsAllowLeaving()) return;
     applyAppUpdate();
 }
@@ -117,7 +124,7 @@ async function updateInBackground(): Promise<void> {
     if (!pageLeftAlone() || !navigator.onLine || !await updated.check()) return;
     const deadline = Date.now() + WORKER_WAIT_MS + 5_000;
     while (!state.ready && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 250));
-    updateWhenLeftAlone();
+    updateWhenUnused();
 }
 
 /** Fetches the new service worker and waits until its files are cached, so the reload is instant and works offline. */
@@ -135,8 +142,8 @@ async function prepareUpdate(): Promise<void> {
 
 /**
  * Watches for a new deployment. SvelteKit compares the deployed version when the window gains focus, becomes visible
- * and on a timer; this adds coming back online, the Mac or iOS app waking, and Ledger's connection returning, which
- * a deployment itself causes.
+ * and on a timer; this adds opening the app, coming back online, the Mac or iOS app waking, and Ledger's connection
+ * returning, which a deployment itself causes.
  */
 export function startAppUpdates(): () => void {
     const cleanups: Array<() => void> = [trackUploads()];
@@ -154,8 +161,36 @@ export function startAppUpdates(): () => void {
     const check = () => { if (navigator.onLine) void updated.check(); };
     const active = () => { lastActiveAt = Date.now(); };
 
-    for (const type of ACTIVITY_EVENTS) listen(window, type, active);
-    listen(document, 'visibilitychange', active);
+    // The first seconds after opening the app or coming back: look often, as the new version may be ready any moment.
+    let arrival: ReturnType<typeof setInterval> | undefined;
+    const arrive = () => {
+        arrivedAt = Date.now();
+        touched = false;
+        clearInterval(arrival);
+        arrival = setInterval(() => {
+            if (pageJustArrived()) updateWhenUnused();
+            else clearInterval(arrival);
+        }, ARRIVAL_CHECK_MS);
+    };
+    cleanups.push(() => clearInterval(arrival));
+
+    for (const type of TOUCH_EVENTS) listen(window, type, () => { active(); touched = true; });
+    listen(window, 'focus', active);
+    let hiddenAt: number | null = null;
+    listen(document, 'visibilitychange', () => {
+        active();
+        if (document.hidden) {
+            hiddenAt = Date.now();
+            return;
+        }
+        if (wasAway(hiddenAt, Date.now())) {
+            arrive();
+            updateWhenUnused();
+        }
+        hiddenAt = null;
+    });
+    arrive();
+    check();
     listen(window, 'online', check);
     listen(document, 'input', ({ target }) => {
         if (target instanceof HTMLInputElement && ['search', 'range', 'checkbox', 'radio'].includes(target.type)) return;
@@ -166,7 +201,7 @@ export function startAppUpdates(): () => void {
         else if (event.type === 'background') event.waitUntil(updateInBackground());
     }));
 
-    const quiet = setInterval(updateWhenLeftAlone, QUIET_CHECK_MS);
+    const quiet = setInterval(updateWhenUnused, QUIET_CHECK_MS);
     cleanups.push(() => clearInterval(quiet));
 
     let connected: boolean | null = null;
