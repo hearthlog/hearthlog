@@ -170,6 +170,10 @@ declare: features and routes, layouts, entities and repositories, a projection v
 code, attention badges and navigation figures, styles, gateway routes and bindings, and a public Worker. An exported
 module tests itself with `hearthlog check-module`, which builds a throwaway site that enables it.
 
+Large files that rarely change can live in a package of their own that the module depends on, so a module release does not
+store them again. Mark that package with `"hearthlog": { "source": true }` in its `package.json`: the site then compiles it
+like a module, so its `import.meta.glob` and TypeScript work.
+
 A server module may declare write-only `server.secrets: [{ "name": "MEDIA_KEY" }]` alongside its bindings and variables. The manifest lists names only. During the existing secrets phase, the operator supplies `MEDIA_KEY_<SITE>` (uppercase site id, hyphens replaced by underscores), or `MEDIA_KEY` for a selected site. Missing declared values fail the secrets refresh; values are sent through Wrangler stdin and never written to generated configuration. Reserved gateway bindings and collisions with other module bindings/variables are rejected.
 
 A server variable either copies a core infrastructure key (`{ "name": "PUBLIC_ORIGIN", "resource": "galleryPublicOrigin" }`) or one of the module's own settings (`{ "name": "STORAGE_ENDPOINT", "setting": "storageEndpoint", "format": "https-origin" }`). Formats are `text` (the default), `https-origin`, `s3-bucket`, `s3-region`, `worker-name` and `worker-entrypoint`; `values` limits a setting to a list. Operators put settings under `moduleSettings`, keyed by module id, on a site, its `deployment.json`, or the shared `infrastructure`; a site's override its deployment's, which override the shared ones, key by key. Generation and `pnpm check:tenants` reject a missing required setting, a malformed one, and a key the module does not declare, so the core never names a module's configuration.

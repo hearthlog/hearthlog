@@ -4,13 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { platformRangeProblems, sectionTabWarnings, validationDigest } from "./check-module.js";
+import { platformRangeProblems, scopedRegistry, sectionTabWarnings, validationDigest } from "./check-module.js";
 
 test("a list of platform versions is refused, a range is not", () => {
     assert.deepEqual(platformRangeProblems({ name: "m", peerDependencies: { "@hearthlog/sdk": "^0.10.0" }, devDependencies: { "@hearthlog/sdk": "^0.10.0", vitest: "^4.1.11" } }), []);
     const problems = platformRangeProblems({ name: "m", peerDependencies: { "@hearthlog/sdk": "0.10.0 || 0.10.1" }, devDependencies: { "@hearthlog/tooling": "0.10.0 || 0.10.1", vitest: "^3 || ^4" } });
     assert.equal(problems.length, 2);
     assert.match(problems[0]!, /peerDependencies\.@hearthlog\/sdk/);
+});
+
+test("a private module's own scope resolves from the registry it is published to", () => {
+    const publishConfig = { registry: "https://npm.pkg.github.com" };
+    assert.equal(scopedRegistry({ name: "@acme/module-notes", publishConfig }), "@acme:registry=https://npm.pkg.github.com");
+    assert.equal(scopedRegistry({ name: "@acme/module-notes" }), undefined);
+    assert.equal(scopedRegistry({ name: "@hearthlog/module-notes", publishConfig }), undefined);
 });
 
 test("a module that draws its own section tabs is warned about", () => {
