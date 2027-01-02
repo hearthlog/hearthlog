@@ -1,8 +1,9 @@
 /**
  * When a waiting app version may replace the running page without anyone asking.
  *
- * Two moments are safe: a page change, which throws the old page away anyway, and a page nobody is looking at or
- * using. Both wait for work that a reload would lose.
+ * Three moments are safe: a page change, which throws the old page away anyway, a page nobody is looking at or using,
+ * and the first seconds after someone opens the app or comes back to it, until they touch it. A phone needs the last
+ * one, as it stops the page soon after the app is left. All wait for work that a reload would lose.
  */
 
 /** A hidden page counts as left alone after this long. */
@@ -13,6 +14,16 @@ export const UNFOCUSED_MS = 5 * 60_000;
 export const SETTLE_MS = 10_000;
 /** After an update that left the same version running, wait this long before trying again without being asked. */
 export const RETRY_MS = 10 * 60_000;
+
+/** After opening the app or coming back, a page nobody has touched may still be replaced for this long. */
+export const ARRIVAL_MS = 20_000;
+
+export interface PageArrival {
+    now: number;
+    arrivedAt: number;
+    /** Any pointer, key or wheel use since then. */
+    touched: boolean;
+}
 
 export interface PageActivity {
     now: number;
@@ -50,6 +61,15 @@ export function blocksPageChange(work: PageWork): boolean {
 export function leftAlone({ now, hidden, focused, lastActiveAt }: PageActivity): boolean {
     if (hidden) return now - lastActiveAt >= HIDDEN_MS;
     return !focused && now - lastActiveAt >= UNFOCUSED_MS;
+}
+
+export function justArrived({ now, arrivedAt, touched }: PageArrival): boolean {
+    return !touched && now - arrivedAt < ARRIVAL_MS;
+}
+
+/** A short look at another app is not leaving: the page has to stay as it was. */
+export function wasAway(hiddenAt: number | null, now: number): boolean {
+    return hiddenAt !== null && now - hiddenAt >= HIDDEN_MS;
 }
 
 /** True when an update from this version was just tried and the same version came back: a stale copy, not a new one. */
