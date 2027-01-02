@@ -176,8 +176,8 @@ Notes:
   (`.apple-build/`) are never committed.
 - **App updates.** `packages/runtime/src/pwa/app-update.svelte.ts` notices a deployment and moves the open page to it: at
   the next page change, once the page is left alone, or right after the app is opened or returned to, until the first
-  touch (`update-policy.ts` has the rules). A launch at `/` asks the network first, for at most a second
-  (`service-worker/launch-page.ts`). It must never cost the user
+  touch (`update-policy.ts` has the rules). A launch at `/` always opens the saved page at once and
+  never waits for the network. It must never cost the user
   anything, so it waits for open dialogs, playing media, uploads, typed text and `beforeNavigate`/`beforeunload` guards. A
   page with unsaved work that none of those shows needs a leave guard. The service worker keeps the replaced version's
   hashed files (`previous-versions.ts`) for pages still running it. The Mac app only wakes the page to do this
