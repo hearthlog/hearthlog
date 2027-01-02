@@ -18,7 +18,6 @@ import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { CacheFirst, NetworkOnly } from 'workbox-strategies';
 
 import { ACCESS_REAUTH_QUERY_PARAM } from '@hearthlog/runtime/access/session.js';
-import { isLaunch, launchPage } from './launch-page.js';
 import { bypassesWorker } from './media-requests.js';
 import { PRECACHE_EXTRA_PATHS, precacheEntries } from './offline-bundle.js';
 import { keepOutgoingVersion, matchPreviousVersion } from './previous-versions.js';
@@ -44,12 +43,7 @@ registerRoute(
     },
 );
 
-// Registered before the precache route, which would answer `/` with the saved page.
-registerRoute(
-    ({ request, url, sameOrigin }) => sameOrigin && isLaunch(request, url),
-    (options) => launchPage(() => fetch(options.request), () => appShell(options)),
-);
-
+// A launch at `/` opens the saved page at once, even when it is an old version: app-update.svelte.ts then moves it on.
 const manifest = precacheManifest();
 self.addEventListener('install', (event) => {
     event.waitUntil(keepOutgoingVersion(caches, cacheNames.precache, new Set(manifest.map(({ url }) => url))));
