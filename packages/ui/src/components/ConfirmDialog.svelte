@@ -28,7 +28,6 @@
 		onCancel?: () => unknown;
 	} = $props();
 
-	let closingFromAction = false;
 	let cancelButton: HTMLButtonElement | null = $state(null);
 
 	function focusCancel(event: Event) {
@@ -36,32 +35,13 @@
 		requestAnimationFrame(() => cancelButton?.focus());
 	}
 
-	function handleOpenChange(open: boolean) {
-		if (open || !show) return;
-		if (closingFromAction) {
-			closingFromAction = false;
-			return;
-		}
-		void onCancel();
-	}
-
-	function cancel() {
-		closingFromAction = true;
-		void onCancel();
-	}
-
-	function confirm() {
-		closingFromAction = true;
-		void onConfirm();
-	}
-
-	function alternate() {
-		closingFromAction = true;
-		void onAlternate();
+	// `show` alone decides (see Drawer). Cancel and Esc both arrive here; the other buttons never close by themselves.
+	function requestChange(open: boolean) {
+		if (!open && show) void onCancel();
 	}
 </script>
 
-<AlertDialog.Root open={show} onOpenChange={handleOpenChange}>
+<AlertDialog.Root bind:open={() => show, requestChange}>
 	<AlertDialog.Portal>
 		<AlertDialog.Overlay class="stor-backdrop fixed inset-0 z-[var(--stor-layer-dialog)]" />
 		<AlertDialog.Content onOpenAutoFocus={focusCancel} class="stor-sheet stor-dialog fixed inset-x-4 bottom-4 z-[var(--stor-layer-dialog-content)] flex max-h-[calc(100dvh-2rem-env(safe-area-inset-top))] flex-col overflow-hidden rounded-[var(--stor-panel-radius)] outline-none sm:left-1/2 sm:top-1/2 sm:bottom-auto sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2">
@@ -81,7 +61,6 @@
 					bind:ref={cancelButton}
 					autofocus
 					class={buttonVariants({ variant: "secondary" })}
-					onclick={cancel}
 				>
 					Cancel
 				</AlertDialog.Cancel>
@@ -89,7 +68,7 @@
 					<button
 						type="button"
 						class={buttonVariants({ variant: "secondary" })}
-						onclick={alternate}
+						onclick={() => void onAlternate()}
 					>
 						{alternateLabel}
 					</button>
@@ -97,7 +76,7 @@
 				<AlertDialog.Action
 					data-stor-primary
 					class={cn(buttonVariants({ variant: "default" }), tone === "danger" && filledDestructive)}
-					onclick={confirm}
+					onclick={() => void onConfirm()}
 				>
 					{confirmLabel}
 				</AlertDialog.Action>

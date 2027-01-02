@@ -29,7 +29,8 @@
         footer?: Snippet;
     } = $props();
 
-    function handleOpenChange(open: boolean) {
+    // `show` alone decides: an unbound `open` lets bits-ui close by itself when the owner keeps `show` true.
+    function requestChange(open: boolean) {
         if (!open && show) onClose();
     }
 
@@ -82,7 +83,7 @@
     }
 </script>
 
-<Dialog.Root open={show} onOpenChange={handleOpenChange}>
+<Dialog.Root bind:open={() => show, requestChange}>
     <Dialog.Portal>
         <Dialog.Overlay
             data-sheet-covered={covered ? "" : undefined}
